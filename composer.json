@@ -1,0 +1,57 @@
+{
+    "name": "coolpay-id/coolpay-php",
+    "description": "Official PHP library for the CoolPay payment gateway: checkout sessions, transactions, payment links, payment methods, and callback verification.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "coolpay",
+        "payment",
+        "payment gateway",
+        "indonesia",
+        "qris",
+        "virtual account",
+        "checkout"
+    ],
+    "homepage": "https://coolpay.id",
+    "authors": [
+        {
+            "name": "PT Hobicode Teknologi Indonesia",
+            "homepage": "https://coolpay.id"
+        }
+    ],
+    "require": {
+        "php": ">=7.4",
+        "ext-json": "*"
+    },
+    "require-dev": {
+        "phpcompatibility/php-compatibility": "^10.0@alpha",
+        "phpstan/phpstan": "^1.12 || ^2.1",
+        "phpunit/phpunit": "^9.6",
+        "squizlabs/php_codesniffer": "^4.0"
+    },
+    "suggest": {
+        "ext-curl": "Preferred HTTP transport. Without it the library uses PHP streams.",
+        "ext-openssl": "Needed for HTTPS when ext-curl is not available."
+    },
+    "autoload": {
+        "psr-4": {
+            "CoolPay\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CoolPay\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "analyse": "phpstan analyse --no-progress",
+        "compat": "phpcs"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true
+        }
+    }
+}

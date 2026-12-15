@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<ruleset name="coolpay-php">
+    <description>PSR-12 style and PHP 7.4+ compatibility for the CoolPay PHP library.</description>
+
+    <config name="testVersion" value="7.4-"/>
+
+    <arg name="extensions" value="php"/>
+    <arg name="colors"/>
+    <arg value="sp"/>
+
+    <file>src</file>
+    <file>init.php</file>
+
+    <rule ref="PHPCompatibility"/>
+
+    <rule ref="PSR12">
+        <exclude name="Generic.Files.LineLength"/>
+    </rule>
+</ruleset>

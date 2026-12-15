@@ -1,0 +1,9 @@
+/vendor/
+/composer.lock
+/.phpunit.result.cache
+/.phpunit.cache/
+/build/
+/.env
+*.env
+/tests/Live/.receiver/
+.DS_Store

@@ -1,0 +1,9 @@
+parameters:
+    level: 6
+    phpVersion: 70400
+    paths:
+        - src
+        - init.php
+        - tests
+    excludePaths:
+        - tests/Integration/server/*
