@@ -27,6 +27,11 @@ final class MoneyAndPhoneTest extends TestCase
             'float sum' => [0.1 + 0.2, 0],
             'string' => ['15000', 15000],
             'string with decimals' => ['15000.00', 15000],
+            'string with four decimals' => ['15000.0000', 15000],
+            'string with three decimals' => ['15000.500', 15001],
+            'string four digits before dot' => ['1500.000', 1500],
+            'string one decimal' => ['15.5', 16],
+            'string two decimals' => ['15.00', 15],
             'string half' => ['15000.50', 15001],
             'string below half' => ['15000.4999', 15000],
             'string spaces' => [' 25000 ', 25000],
@@ -62,6 +67,15 @@ final class MoneyAndPhoneTest extends TestCase
             'negative string' => ['-15000'],
             'formatted price' => ['Rp 15.000'],
             'comma decimal' => ['15000,50'],
+            'thousand group' => ['15.000'],
+            'thousand groups' => ['1.500.000'],
+            'one thousand group' => ['1.500'],
+            'thousand group with spaces' => [' 75.000 '],
+            'thousand group with plus' => ['+15.000'],
+            'thousand group with comma decimal' => ['15.000,50'],
+            'comma thousand group' => ['15,000'],
+            'comma thousand group with decimals' => ['15,000.00'],
+            'lone comma' => [','],
             'empty' => [''],
             'text' => ['abc'],
             'hex' => ['0x1A'],
@@ -84,6 +98,19 @@ final class MoneyAndPhoneTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
         Money::toRupiah($value);
+    }
+
+    public function testFormattedAmountMessageExplainsTheProblem(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('"15.000" looks like a formatted number');
+        Money::toRupiah('15.000');
+    }
+
+    public function testFloatThatPrintsLikeAThousandGroupStillWorks(): void
+    {
+        // Only strings are checked for grouping: a float 15.0 is fifteen, never fifteen thousand.
+        $this->assertSame(15, Money::toRupiah(15.0));
     }
 
     /**

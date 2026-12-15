@@ -17,12 +17,14 @@ final class Money
      * Converts a machine number (int, float, or numeric string such as "15000" or "15000.50") to
      * whole rupiah, rounding half up: 15000.5 becomes 15001, 15000.49 becomes 15000.
      *
-     * Pass the raw number from your platform, not a formatted price: "Rp 15.000" is refused, and
-     * "15.000" is read as fifteen.
+     * Pass the raw number from your platform, not a formatted price. Strings that look formatted are
+     * refused instead of guessed: any comma ("15,000", "15000,50"), thousand groups with dots
+     * ("15.000", "1.500.000"; in Indonesian notation "15.000" is fifteen thousand), and text such as
+     * "Rp 15000".
      *
      * @param int|float|string $value
      *
-     * @throws \InvalidArgumentException for a negative, non-numeric, non-finite, or too large value
+     * @throws \InvalidArgumentException for a negative, non-numeric, formatted, non-finite, or too large value
      */
     public static function toRupiah($value): int
     {
@@ -42,6 +44,13 @@ final class Money
             $text = sprintf('%.6F', $value);
         } elseif (is_string($value)) {
             $text = trim($value, " \t\n\r\0\x0B");
+            if (strpos($text, ',') !== false || preg_match('/^[+-]?\d{1,3}(\.\d{3})+$/', $text) === 1) {
+                throw new \InvalidArgumentException(sprintf(
+                    'The rupiah amount "%s" looks like a formatted number with thousand separators or a decimal comma; '
+                    . 'pass the raw number, for example 15000 or "15000.50".',
+                    substr($text, 0, 40)
+                ));
+            }
             if (preg_match('/^[+-]?(\d+(\.\d*)?|\.\d+)$/', $text) !== 1) {
                 if (!is_numeric($text)) {
                     throw new \InvalidArgumentException('A rupiah amount must be numeric, for example "15000" or "15000.50".');

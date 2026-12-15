@@ -24,6 +24,8 @@ All notable changes to this project are documented in this file. The format foll
   platform HTTP clients such as `wp_remote_request()`.
 - `CoolPay\Webhook` to verify `X-CoolPay-Signature` callbacks and decode them.
 - `CoolPay\Util\CheckoutItems`, `CoolPay\Util\Money`, and `CoolPay\Util\Phone` helpers.
+  `Money::toRupiah()` refuses strings that look formatted (any comma, or dot thousand groups such as
+  "15.000") instead of guessing, so an amount never changes quietly.
 - `init.php` to load the library without Composer.
 - PHP 7.4 to 8.4 support.
 

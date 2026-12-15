@@ -223,6 +223,7 @@ $coolpay->checkoutSessions->create($params, ['idempotency_key' => 'order-123-254
 - Tanpa `idempotency_key`, library membuat UUID v4 acak untuk satu panggilan itu. Kunci ini hanya melindungi percobaan ulang otomatis di dalam panggilan yang sama, tidak melindungi klik ganda.
 - Kunci yang sama dengan body yang sama mengembalikan jawaban pertama (sesi yang sama, token yang sama) selama 24 jam.
 - Kunci yang sama dengan body berbeda ditolak 422 (`ValidationException`, kode `validation`). Bila nominal pesanan berubah, pakai kunci baru.
+- `ConflictException` (409) pada `POST` dengan pesan bahwa permintaan dengan kunci yang sama masih diproses berarti permintaan pertama belum selesai. Library tidak mengulangnya otomatis. Coba lagi beberapa detik kemudian dengan `idempotency_key` yang **sama**: Anda akan menerima hasil permintaan pertama, bukan sesi kedua.
 - Kunci: 1 sampai 255 karakter ASCII yang bisa dicetak.
 
 Library mengulang otomatis (bawaan 2 kali, opsi `max_retries`) hanya untuk error jaringan, HTTP 429, dan HTTP 5xx, dan hanya untuk `GET` atau `POST` yang membawa `Idempotency-Key`. Header `Retry-After` dihormati; bila lebih dari 10 detik, library tidak menunggu dan langsung melempar exception. Jeda antar percobaan kecil (sekitar 0,5 detik, lalu 1 detik, dan seterusnya, paling lama 4 detik).
@@ -240,7 +241,7 @@ $items = CheckoutItems::build($lines, $amount, $shippingFee, 'Pesanan #123');
 
 Utilitas lain:
 
-- `Money::toRupiah($nilai)`: angka mesin (int, float, string angka seperti `"15000.50"`) menjadi rupiah bulat, dibulatkan setengah ke atas. Menolak angka negatif dan teks seperti `"Rp 15.000"`. Kirim angka mentah dari platform, bukan harga yang sudah diformat: `"15.000"` dibaca sebagai lima belas.
+- `Money::toRupiah($nilai)`: angka mesin (int, float, string angka seperti `"15000"`, `"15000.50"`, atau `"15000.0000"`) menjadi rupiah bulat, dibulatkan setengah ke atas. Kirim angka mentah dari platform, bukan harga yang sudah diformat. String yang tampak diformat ditolak dengan `\InvalidArgumentException`, bukan ditebak: semua yang mengandung koma (`"15,000"`, `"15000,50"`), kelompok ribuan bertitik (`"15.000"`, `"1.500.000"`), dan teks seperti `"Rp 15000"`. Angka negatif juga ditolak.
 - `Phone::normalize($nomor)`: nomor HP Indonesia (`08...`, `628...`, `+628...`, boleh dengan spasi dan tanda hubung) menjadi bentuk `08...`, atau `null` bila bukan nomor HP Indonesia. Bila `null`, jangan kirim `customer.phone`.
 - `Client::MIN_AMOUNT` (10.000) dan `Client::MAX_AMOUNT` (100.000.000) adalah batas bawaan saat ini. API yang menentukan: batas yang berlaku untuk akun Anda ada di `min_amount` dan `max_amount` daftar metode. Library tidak memblokir nominal di luar batas itu.
 
