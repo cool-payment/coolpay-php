@@ -1,0 +1,6 @@
+{
+  "secret": "cp_test_whsec_Y29vbHBheS1waHAgdGVzdCB2ZWN0b3IsIG5vdCBhIHJlYWwgc2VjcmV0",
+  "body": "{\"event\":\"payment.succeeded\",\"reference\":\"TEST-0007\",\"merchant_code\":\"MRC-7606899\",\"merchant_ref\":\"Pesanan #123 – Bu Dewi ☕\",\"amount\":50000,\"fee\":4000,\"total_paid\":50000,\"method\":\"VA_BCA\",\"status\":\"PAID\",\"paid_at\":\"2026-12-16T01:02:03.000Z\",\"sandbox\":true}",
+  "signature": "sha256=bbfe1bbbc2d135ccf97b88321606537a70af09b7e326d80e4330d45095dd0541",
+  "node": "v24.22.2"
+}
