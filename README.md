@@ -1,0 +1,351 @@
+# CoolPay PHP
+
+Library PHP resmi untuk CoolPay Merchant API dari PT Hobicode Teknologi Indonesia. Dengan library ini Anda bisa membuat sesi checkout untuk popup CoolPay, membuat tagihan virtual account dan QRIS langsung dari server, membuat link pembayaran, membaca metode pembayaran beserta biayanya, dan memverifikasi callback pembayaran.
+
+Library ini menjadi dasar plugin CoolPay untuk WooCommerce, WHMCS, PrestaShop, OpenCart, dan Laravel, jadi API-nya sengaja kecil dan stabil.
+
+## Kebutuhan
+
+- PHP 7.4 atau lebih baru (7.4, 8.0, 8.1, 8.2, 8.3, 8.4).
+- Ekstensi `json`.
+- Ekstensi `curl` (disarankan). Tanpa `curl`, library memakai stream PHP; untuk HTTPS butuh ekstensi `openssl` dan `allow_url_fopen` aktif.
+- Tidak ada dependensi Composer lain.
+
+## Instalasi
+
+### Dengan Composer
+
+```bash
+composer require coolpay-id/coolpay-php
+```
+
+```php
+require __DIR__ . '/vendor/autoload.php';
+```
+
+### Tanpa Composer
+
+Untuk platform yang tidak memakai Composer (WHMCS, OpenCart, plugin WordPress dalam bentuk zip), salin folder library ini ke proyek Anda lalu muat `init.php`:
+
+```php
+require_once __DIR__ . '/coolpay-php/init.php';
+```
+
+## Mulai cepat
+
+Ambil kunci rahasia di Dashboard CoolPay, menu Integrasi. Simpan hanya di server (misalnya di variabel lingkungan), jangan pernah di kode browser atau di repositori.
+
+```php
+$coolpay = new \CoolPay\Client(getenv('COOLPAY_SECRET_KEY'));
+
+echo $coolpay->mode(); // "sandbox" untuk cp_test_sk_..., "live" untuk cp_live_sk_...
+```
+
+Sandbox dan live memakai base URL yang sama (`https://api.coolpay.id`): kunci yang menentukan mode. Format kunci diperiksa saat `Client` dibuat; kunci yang salah format menghasilkan `\InvalidArgumentException` tanpa menampilkan isi kunci. Kunci juga tidak pernah muncul di pesan error, di `var_dump()`, maupun `print_r()`.
+
+## Checkout dengan popup
+
+Alurnya: server Anda membuat sesi checkout, browser membuka popup dengan `token` sesi itu, lalu CoolPay mengirim callback ke server Anda setelah pelanggan membayar.
+
+### 1. Server: buat sesi checkout
+
+```php
+use CoolPay\Util\CheckoutItems;
+use CoolPay\Util\Money;
+use CoolPay\Util\Phone;
+
+$amount = Money::toRupiah($order->total);          // 254500
+$shippingFee = Money::toRupiah($order->shipping);  // 4500
+
+$session = $coolpay->checkoutSessions->create([
+    'merchant_ref' => 'WC-' . $order->id,
+    'amount' => $amount,
+    'shipping_fee' => $shippingFee,
+    'items' => CheckoutItems::build(
+        [
+            ['name' => 'Kue lapis legit', 'qty' => 1, 'price' => 180000],
+            ['name' => 'Bolu pandan', 'qty' => 2, 'price' => 35000],
+        ],
+        $amount,
+        $shippingFee,
+        'Pesanan #' . $order->id
+    ),
+    'customer' => array_filter([
+        'name' => $order->customerName,
+        'email' => $order->customerEmail,
+        'phone' => Phone::normalize($order->customerPhone), // null jika bukan nomor HP Indonesia
+    ]),
+    'expires_in' => 3600,
+], [
+    'idempotency_key' => 'order-' . $order->id . '-' . $amount,
+]);
+
+// Simpan $session['id'] bersama pesanan untuk cek status nanti.
+// Kirim $session['token'] ke browser.
+```
+
+`expires_in` minimal 600 detik, tetapi virtual account butuh sisa waktu sesi minimal 10 menit dan QRIS 15 menit saat pelanggan memilih metode. Pakai nilai yang longgar, misalnya 3600.
+
+### 2. Browser: buka popup
+
+```html
+<script src="https://coolpay.id/v1/coolpay.js"></script>
+<script>
+  CoolPay.pay('<?= htmlspecialchars($session['token'], ENT_QUOTES) ?>', {
+    onSuccess: function (result) { window.location = '/pesanan/terima-kasih'; },
+    onError: function (error) { console.log(error); },
+    onClose: function () { /* pelanggan menutup popup */ }
+  });
+</script>
+```
+
+`onSuccess` di browser bukan bukti pembayaran. Tandai pesanan lunas hanya dari callback yang tanda tangannya valid, atau dari `checkoutSessions->retrieve()`.
+
+### 3. Cek status (cadangan bila callback belum datang)
+
+```php
+$status = $coolpay->checkoutSessions->retrieve($session['id']);
+
+if ($status['status'] === 'completed' && $status['payment']['status'] === 'PAID') {
+    // lunas
+}
+```
+
+`status` sesi bernilai `open`, `completed`, atau `expired`. Callback tetap jalan utama: cek satu sesi paling sering sekali tiap 10 detik.
+
+## Menerima callback
+
+CoolPay mengirim `POST` JSON ke URL callback akun Anda dengan header `X-CoolPay-Signature: sha256=<hex>` (HMAC-SHA256 dari body mentah dengan callback secret `cp_test_whsec_...` atau `cp_live_whsec_...`) dan `X-CoolPay-Event`.
+
+Verifikasi body **mentah** persis seperti diterima. Jangan memverifikasi hasil `json_encode()` ulang, karena satu spasi saja mengubah tanda tangan.
+
+```php
+use CoolPay\Exception\SignatureVerificationException;
+use CoolPay\Exception\UnexpectedValueException;
+use CoolPay\Webhook;
+
+$rawBody = file_get_contents('php://input');
+$signature = $_SERVER['HTTP_X_COOLPAY_SIGNATURE'] ?? null;
+
+try {
+    $event = Webhook::constructEvent($rawBody, $signature, getenv('COOLPAY_CALLBACK_SECRET'));
+} catch (SignatureVerificationException $e) {
+    http_response_code(401);
+    exit;
+} catch (UnexpectedValueException $e) {
+    http_response_code(400);
+    exit;
+}
+
+$order = findOrderByReference($event['merchant_ref']);
+if ($order === null) {
+    http_response_code(200); // pesanan tidak dikenal: catat, lalu jawab 200
+    exit;
+}
+
+switch ($event['event']) {
+    case Webhook::EVENT_PAYMENT_SUCCEEDED: // status PAID
+        markPaid($order, $event['reference'], $event['amount']);
+        break;
+    case Webhook::EVENT_PAYMENT_FAILED:    // status FAILED
+    case Webhook::EVENT_PAYMENT_EXPIRED:   // status EXPIRED
+        markUnpaidUnlessAlreadyPaid($order);
+        break;
+}
+
+http_response_code(200);
+```
+
+Aturan penting:
+
+- Header dibaca dari `$_SERVER['HTTP_X_COOLPAY_SIGNATURE']`. CoolPay mengirim nama header dengan huruf kecil, jadi `getallheaders()['X-CoolPay-Signature']` tidak akan ketemu.
+- Proses sekali per pasangan (`reference`, `status`). Callback bisa datang lebih dari sekali dan tidak selalu berurutan.
+- Setelah `payment.succeeded` untuk satu pesanan, abaikan `payment.failed` dan `payment.expired` yang datang kemudian: pembayaran terlambat tetap menang.
+- Satu sesi checkout bisa punya beberapa tagihan (pelanggan ganti metode), masing-masing dengan `reference` sendiri. `PAID` kedua untuk pesanan yang sudah lunas adalah pembayaran ganda: tandai untuk dikembalikan manual.
+- Cocokkan `amount` dengan total pesanan (bukan `total_paid`).
+- Jawab 2xx secepatnya. Callback satu akun dikirim berurutan, jadi endpoint yang gagal menahan callback lain sampai sekitar satu jam.
+- Tanda tangan salah: jawab 401.
+
+Untuk pengujian, `Webhook::computeSignature($body, $secret)` menghasilkan nilai header yang sama dengan yang dikirim CoolPay. `Webhook::verifySignature()` mengembalikan `true` atau `false` bila Anda tidak ingin memakai exception.
+
+## Penanganan error
+
+Semua error runtime adalah turunan `CoolPay\Exception\CoolPayException` (turunan `\RuntimeException`). Kesalahan pemakaian di kode (format kunci, nama opsi, id kosong) berupa `\InvalidArgumentException`.
+
+| Exception | Kapan |
+|---|---|
+| `AuthenticationException` | HTTP 401: kunci tidak ada, tidak dikenal, sudah dirotasi, atau bukan kunci rahasia. |
+| `PermissionException` | HTTP 403: misalnya `live_mode_unavailable` (kunci live belum diterima) atau IP server di luar daftar IP yang diizinkan. |
+| `NotFoundException` | HTTP 404. |
+| `ConflictException` | HTTP 409: misalnya permintaan lain dengan `Idempotency-Key` yang sama masih diproses, atau akun belum disetujui untuk link pembayaran. |
+| `GoneException` | HTTP 410. |
+| `ValidationException` | HTTP 422: `getIssues()` berisi daftar field untuk `validation`; `amount_mismatch` membawa `getDetails()` berisi `amount`, `items_total`, `shipping_fee`. |
+| `RateLimitException` | HTTP 429: `getRetryAfter()` berisi detik tunggu. |
+| `ServerException` | HTTP 5xx. |
+| `ApiErrorException` | Status error lain (400, 413, 415, ...). Induk semua exception di atas. |
+| `NetworkException` | Tidak ada jawaban HTTP: DNS, koneksi, TLS, atau timeout. |
+| `UnexpectedValueException` | Jawaban sukses yang bukan objek JSON, atau body callback yang bukan callback. |
+| `SignatureVerificationException` | Tanda tangan callback hilang, salah bentuk, atau tidak cocok. |
+
+```php
+use CoolPay\Exception\ApiErrorException;
+use CoolPay\Exception\NetworkException;
+use CoolPay\Exception\ValidationException;
+
+try {
+    $session = $coolpay->checkoutSessions->create($params, ['idempotency_key' => $key]);
+} catch (ValidationException $e) {
+    foreach ($e->getIssues() as $issue) {
+        error_log($issue['path'] . ': ' . $issue['message']);
+    }
+} catch (ApiErrorException $e) {
+    error_log(sprintf(
+        'CoolPay %d %s (request ID %s)',
+        $e->getHttpStatus(),
+        $e->getErrorCode(),
+        $e->getRequestId()
+    ));
+} catch (NetworkException $e) {
+    // Coba lagi nanti dengan Idempotency-Key yang sama.
+}
+```
+
+Gunakan `getErrorCode()` untuk logika, bukan teks pesan: pesan berbahasa Inggris untuk developer dan bisa berubah. Sertakan `getRequestId()` saat menghubungi dukungan CoolPay.
+
+## Idempotency dan percobaan ulang
+
+Setiap `POST` membawa header `Idempotency-Key`. Kirim kunci yang stabil per pesanan dan nominal lewat `idempotency_key`, misalnya `order-123-254500`, supaya klik ganda atau percobaan ulang tidak membuat dua sesi:
+
+```php
+$coolpay->checkoutSessions->create($params, ['idempotency_key' => 'order-123-254500']);
+```
+
+- Tanpa `idempotency_key`, library membuat UUID v4 acak untuk satu panggilan itu. Kunci ini hanya melindungi percobaan ulang otomatis di dalam panggilan yang sama, tidak melindungi klik ganda.
+- Kunci yang sama dengan body yang sama mengembalikan jawaban pertama (sesi yang sama, token yang sama) selama 24 jam.
+- Kunci yang sama dengan body berbeda ditolak 422 (`ValidationException`, kode `validation`). Bila nominal pesanan berubah, pakai kunci baru.
+- Kunci: 1 sampai 255 karakter ASCII yang bisa dicetak.
+
+Library mengulang otomatis (bawaan 2 kali, opsi `max_retries`) hanya untuk error jaringan, HTTP 429, dan HTTP 5xx, dan hanya untuk `GET` atau `POST` yang membawa `Idempotency-Key`. Header `Retry-After` dihormati; bila lebih dari 10 detik, library tidak menunggu dan langsung melempar exception. Jeda antar percobaan kecil (sekitar 0,5 detik, lalu 1 detik, dan seterusnya, paling lama 4 detik).
+
+## Aturan item
+
+API menolak sesi (422 `amount_mismatch`) kecuali jumlah `qty × price` semua item ditambah `shipping_fee` sama persis dengan `amount`. Tidak ada baris untuk diskon, pajak, atau biaya tambahan. `CheckoutItems::build()` menangani ini:
+
+```php
+$items = CheckoutItems::build($lines, $amount, $shippingFee, 'Pesanan #123');
+```
+
+- Bila baris pesanan pas (harga dan jumlah bilangan bulat, 1 sampai 100 baris), baris itu dikirim apa adanya. Nama dibersihkan dan dipotong menjadi 120 karakter; `image_url` hanya disertakan bila berupa URL https biasa.
+- Bila tidak pas (kupon, pajak, biaya, harga pecahan) atau melewati batas, hasilnya tepat satu baris: `['name' => 'Pesanan #123', 'qty' => 1, 'price' => $amount - $shippingFee]`.
+
+Utilitas lain:
+
+- `Money::toRupiah($nilai)`: angka mesin (int, float, string angka seperti `"15000.50"`) menjadi rupiah bulat, dibulatkan setengah ke atas. Menolak angka negatif dan teks seperti `"Rp 15.000"`. Kirim angka mentah dari platform, bukan harga yang sudah diformat: `"15.000"` dibaca sebagai lima belas.
+- `Phone::normalize($nomor)`: nomor HP Indonesia (`08...`, `628...`, `+628...`, boleh dengan spasi dan tanda hubung) menjadi bentuk `08...`, atau `null` bila bukan nomor HP Indonesia. Bila `null`, jangan kirim `customer.phone`.
+- `Client::MIN_AMOUNT` (10.000) dan `Client::MAX_AMOUNT` (100.000.000) adalah batas bawaan saat ini. API yang menentukan: batas yang berlaku untuk akun Anda ada di `min_amount` dan `max_amount` daftar metode. Library tidak memblokir nominal di luar batas itu.
+
+## Rute lain
+
+```php
+// Tagihan VA atau QRIS langsung dari server, tanpa popup.
+$transaction = $coolpay->transactions->create([
+    'method' => 'va_bca',
+    'merchant_ref' => 'INV-0415',
+    'amount' => 150000,
+], ['idempotency_key' => 'inv-0415-150000']);
+echo $transaction['instructions']['pay_code'];
+
+$coolpay->transactions->retrieve('TEST-0042');
+$coolpay->transactions->all(['status' => 'PAID', 'limit' => 50]);        // data, has_more, next_cursor
+$coolpay->transactions->close('TEST-OP-0001');                           // kode pembayaran terbuka
+
+$coolpay->paymentLinks->create(['title' => 'Kue lapis legit 2 loyang', 'amount' => 350000], ['idempotency_key' => 'link-17']);
+$coolpay->paymentLinks->retrieve($linkId);
+
+$coolpay->paymentMethods->all(['include_unavailable' => true]);          // sandbox, items
+$coolpay->paymentMethods->fees(['amount' => 150000, 'method' => 'qris']);
+```
+
+Untuk rute yang belum dibungkus library ini, pakai `$coolpay->request('GET', '/v1/...')`. Parameter path harus Anda encode dengan `rawurlencode()`.
+
+Semua method mengembalikan array asosiatif hasil decode JSON, dengan nama field snake_case seperti di dokumentasi API.
+
+## Opsi klien
+
+```php
+$coolpay = new \CoolPay\Client($secretKey, [
+    'base_url' => 'https://api.coolpay.id', // bawaan
+    'timeout' => 30,                        // detik, total per permintaan
+    'connect_timeout' => 10,                // detik
+    'max_retries' => 2,                     // 0 sampai 10
+    'app_info' => [
+        'name' => 'CoolPay-WooCommerce',
+        'version' => '1.0.0',
+        'platform' => 'WordPress 6.9; WooCommerce 10.3',
+    ],
+    'transport' => null,                    // implementasi CoolPay\Http\TransportInterface
+]);
+```
+
+- `base_url`: ubah hanya bila CoolPay meminta Anda memakai alamat lain, misalnya lingkungan pengembangan.
+- `app_info` masuk ke header `User-Agent`, contoh: `CoolPay-WooCommerce/1.0.0 (WordPress 6.9; WooCommerce 10.3; PHP 8.3.32) coolpay-php/1.0.0`.
+- `transport`: secara bawaan library memakai `CurlTransport` bila `ext-curl` ada, selain itu `StreamTransport`. Anda bisa memasang transport sendiri, misalnya agar permintaan lewat `wp_remote_request()` di WordPress:
+
+```php
+final class WordPressTransport implements \CoolPay\Http\TransportInterface
+{
+    public function send(\CoolPay\Http\Request $request): \CoolPay\Http\Response
+    {
+        $result = wp_remote_request($request->getUrl(), [
+            'method' => $request->getMethod(),
+            'headers' => $request->getHeaders(),
+            'body' => $request->getBody(),
+            'timeout' => $request->getTimeout(),
+            'redirection' => 0,
+        ]);
+        if (is_wp_error($result)) {
+            throw new \CoolPay\Exception\NetworkException('Could not reach CoolPay: ' . $result->get_error_message());
+        }
+
+        return new \CoolPay\Http\Response(
+            (int) wp_remote_retrieve_response_code($result),
+            wp_remote_retrieve_headers($result)->getAll(),
+            (string) wp_remote_retrieve_body($result)
+        );
+    }
+}
+```
+
+Transport wajib mengembalikan `Response` untuk semua jawaban HTTP (termasuk 4xx dan 5xx), melempar `NetworkException` bila tidak ada jawaban, tidak mengikuti redirect, dan tidak pernah mencatat header `Authorization`.
+
+## Pengujian dengan kunci sandbox
+
+- Pakai kunci `cp_test_sk_...` dan callback secret `cp_test_whsec_...` dari Dashboard, menu Integrasi, Sandbox. Transaksi sandbox tidak memindahkan uang.
+- Tagihan uji tidak bisa dibayar dari aplikasi bank. Bayar lewat Dashboard, Integrasi, Sandbox, **Simulator pembayaran**: masukkan nomor virtual account atau isi kode QRIS, lalu tekan Bayar. Callback dikirim seperti pembayaran sungguhan.
+- Mode uji punya batas 20 aksi per menit per usaha (membuat sesi, transaksi, dan link, memilih metode di popup, simulasi bayar).
+- Kunci live (`cp_live_sk_...`) saat ini dijawab 403 `live_mode_unavailable`. Library sudah mendukungnya, jadi Anda cukup mengganti kunci saat mode live dibuka.
+
+## Pengembangan
+
+```bash
+composer install
+composer test        # PHPUnit: unit dan integrasi transport
+composer analyse     # PHPStan level 6
+composer compat      # PHP_CodeSniffer: PSR-12 dan kompatibilitas PHP 7.4+
+```
+
+Uji ujung ke ujung terhadap API pengembangan lokal (grup `live`, dilewati tanpa variabel ini):
+
+```bash
+COOLPAY_LIVE_ENV=/path/ke/merchant.env vendor/bin/phpunit --group live
+```
+
+Uji transport stream di PHP tanpa `ext-curl`:
+
+```bash
+php tests/smoke/stream-transport.php /path/ke/merchant.env
+```
+
+## Lisensi
+
+MIT. Hak cipta PT Hobicode Teknologi Indonesia. Lihat [LICENSE](LICENSE).
