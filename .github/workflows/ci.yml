@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, json, openssl, dom, mbstring, xml, xmlwriter
+          ini-values: zend.assertions=1, error_reporting=-1, display_errors=On
+          coverage: none
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      - name: PHPUnit (unit and transport integration)
+        run: vendor/bin/phpunit
+
+  without-curl:
+    name: Tests without ext-curl (PHP 8.3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, json, openssl, dom, mbstring, xml, xmlwriter
+          coverage: none
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      # A disabled function does not exist for function_exists() since PHP 8.0, so the client
+      # picks the stream transport, as on a host without ext-curl.
+      - name: PHPUnit with curl disabled
+        run: php -d disable_functions=curl_init vendor/bin/phpunit
+
+      - name: Library loads through init.php without Composer
+        run: php -n -r 'require "init.php"; $c = new CoolPay\Client("cp_test_sk_" . str_repeat("a", 43)); echo $c->mode(), " ", $c->__debugInfo()["transport"], PHP_EOL;'
+
+  static-analysis:
+    name: PHPStan and PHP 7.4 compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, json, dom, mbstring, xml, xmlwriter, tokenizer
+          coverage: none
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      - name: PHP_CodeSniffer (PSR-12 and PHPCompatibility testVersion 7.4-)
+        run: vendor/bin/phpcs
+
+      - name: PHPStan level 6
+        run: vendor/bin/phpstan analyse --no-progress
