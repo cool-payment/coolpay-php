@@ -308,6 +308,74 @@ final class ClientTest extends TestCase
         $this->assertNotSame($client, $copy);
     }
 
+    public function testARefusedCloneLeavesTheOriginalAuthenticated(): void
+    {
+        $client = $this->client();
+        gc_collect_cycles();
+        $before = SecretStore::count();
+
+        $copies = [];
+        $this->assertTrue(self::refusedWithLogicException(static function () use ($client, &$copies): void {
+            $copies[] = clone $client;
+        }));
+        $this->assertSame([], $copies);
+        gc_collect_cycles(); // PHP destructs the half-made copy
+
+        $this->assertSame($before, SecretStore::count());
+        $this->transport->push(200, ['items' => []]);
+        $client->paymentMethods->all();
+        $this->assertSame('Bearer ' . self::TEST_KEY, $this->transport->lastRequest()->getHeader('Authorization'));
+    }
+
+    public function testAForgedSerializedClientCannotTakeTheKeyOfALiveOne(): void
+    {
+        $client = $this->client();
+        $handle = (new \ReflectionProperty(Client::class, 'keyHandle'));
+        $handle->setAccessible(true);
+        $value = (string) $handle->getValue($client);
+        $payload = 'O:14:"CoolPay\\Client":1:{s:25:"' . "\0CoolPay\\Client\0" . 'keyHandle";s:' . strlen($value) . ':"' . $value . '";}';
+
+        $this->assertTrue(self::refusedWithLogicException(static function () use ($payload): void {
+            unserialize($payload);
+        }));
+        gc_collect_cycles();
+
+        $this->transport->push(200, ['items' => []]);
+        $client->paymentMethods->all();
+        $this->assertSame('Bearer ' . self::TEST_KEY, $this->transport->lastRequest()->getHeader('Authorization'));
+    }
+
+    private static function refusedWithLogicException(callable $call): bool
+    {
+        try {
+            $call();
+        } catch (\LogicException $e) {
+            return true;
+        }
+
+        return false;
+    }
+
+    public function testACopiedRequestHasItsOwnAuthorizationAndNeverTakesTheOriginals(): void
+    {
+        gc_collect_cycles();
+        $before = SecretStore::count();
+        $request = new Request('GET', 'https://api.example.test/v1/payment-methods', ['Authorization' => 'Bearer ' . self::TEST_KEY], null, 30.0, 10.0);
+        $copy = clone $request;
+        $this->assertSame($before + 2, SecretStore::count());
+
+        unset($copy);
+        $this->assertSame($before + 1, SecretStore::count());
+        $this->assertSame('Bearer ' . self::TEST_KEY, $request->getHeader('Authorization'));
+        $this->assertSame('Bearer ' . self::TEST_KEY, $request->getHeaders()['Authorization']);
+
+        $copy = clone $request;
+        unset($request);
+        $this->assertSame('Bearer ' . self::TEST_KEY, $copy->getHeader('Authorization'));
+        unset($copy);
+        $this->assertSame($before, SecretStore::count());
+    }
+
     public function testVarDumpPrintRAndDebugInfoNeverShowTheKey(): void
     {
         $client = $this->client(['app_info' => ['name' => 'CoolPay-WooCommerce', 'version' => '1.0.0']]);

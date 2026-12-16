@@ -67,10 +67,16 @@ final class Request
         }
     }
 
+    /**
+     * A copy gets its own entry in SecretStore, so destroying either one never takes the value from the other.
+     */
     public function __clone()
     {
-        if ($this->authorization !== '') {
-            SecretStore::retain($this->authorization);
+        $original = $this->authorization;
+        // Cleared before put(): if storing fails, the half-made copy is destructed and must not release the original.
+        $this->authorization = '';
+        if ($original !== '') {
+            $this->authorization = SecretStore::put(SecretStore::get($original));
         }
     }
 

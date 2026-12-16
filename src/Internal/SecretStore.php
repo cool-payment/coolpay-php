@@ -9,20 +9,22 @@ namespace CoolPay\Internal;
  *
  * Debug tools read an object's properties directly: Symfony VarDumper (dd(), Telescope, Debugbar, Ray) casts the
  * object to an array and only adds __debugInfo() entries, and var_export() ignores __debugInfo() altogether. An object
- * therefore keeps only an opaque handle; the value lives in this static map until the last holder releases it.
+ * therefore keeps only an opaque handle; the value lives in this static map until its owner releases it. Every handle
+ * has exactly one owner: a copy of an object stores the value again under its own handle, and an object that must not
+ * be copied clears its handle before refusing, so destroying a copy never takes the value from the original.
  *
  * @internal not part of the public API; may change without notice.
  */
 final class SecretStore
 {
-    /** @var array<string, array{0: string, 1: int}> handle => [value, holders] */
+    /** @var array<string, string> handle => value */
     private static $entries = [];
 
     private function __construct()
     {
     }
 
-    /** Stores a value for one holder and returns its handle. */
+    /** Stores a value and returns its new handle. */
     public static function put(
         // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
         #[\SensitiveParameter]
@@ -31,7 +33,7 @@ final class SecretStore
         do {
             $handle = bin2hex(random_bytes(12));
         } while (isset(self::$entries[$handle]));
-        self::$entries[$handle] = [$value, 1];
+        self::$entries[$handle] = $value;
 
         return $handle;
     }
@@ -39,26 +41,13 @@ final class SecretStore
     /** The value of a handle, or '' when it was released. */
     public static function get(string $handle): string
     {
-        return self::$entries[$handle][0] ?? '';
+        return self::$entries[$handle] ?? '';
     }
 
-    /** One more holder of the handle (a clone). */
-    public static function retain(string $handle): void
-    {
-        if (isset(self::$entries[$handle])) {
-            self::$entries[$handle][1]++;
-        }
-    }
-
-    /** One holder less; the value is dropped with the last one. */
+    /** Drops the value of a handle. Only the owner of the handle calls this, once (from its __destruct()). */
     public static function release(string $handle): void
     {
-        if (!isset(self::$entries[$handle])) {
-            return;
-        }
-        if (--self::$entries[$handle][1] <= 0) {
-            unset(self::$entries[$handle]);
-        }
+        unset(self::$entries[$handle]);
     }
 
     /** Number of stored values (for tests). */

@@ -187,6 +187,10 @@ final class Client
      */
     public function __clone()
     {
+        // PHP still destructs the half-made copy after this throws. It holds the original's handle, so clear it
+        // first: otherwise the copy's __destruct() would release the original's key and leave it without one.
+        $this->keyHandle = '';
+
         throw new \LogicException('A CoolPay\Client cannot be cloned; build a new one from your configuration.');
     }
 
@@ -354,6 +358,8 @@ final class Client
      */
     public function __unserialize(array $data): void
     {
+        $this->keyHandle = '';
+
         throw new \LogicException('A CoolPay\Client cannot be unserialized.');
     }
 
