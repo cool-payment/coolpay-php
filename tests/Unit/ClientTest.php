@@ -8,7 +8,9 @@ use CoolPay\Client;
 use CoolPay\Exception\AuthenticationException;
 use CoolPay\Exception\NetworkException;
 use CoolPay\Http\CurlTransport;
+use CoolPay\Http\Request;
 use CoolPay\Http\StreamTransport;
+use CoolPay\Internal\SecretStore;
 use CoolPay\Service\CheckoutSessionService;
 use CoolPay\Service\PaymentLinkService;
 use CoolPay\Service\PaymentMethodService;
@@ -142,6 +144,9 @@ final class ClientTest extends TestCase
             'base_url ftp' => [['base_url' => 'ftp://api.coolpay.id']],
             'base_url with query' => [['base_url' => 'https://api.coolpay.id/?x=1']],
             'base_url with credentials' => [['base_url' => 'https://user:pw@api.coolpay.id']],
+            'base_url plain http' => [['base_url' => 'http://api.coolpay.id']],
+            'base_url plain http to a LAN address' => [['base_url' => 'http://192.168.1.10:3043']],
+            'base_url plain http to a look-alike host' => [['base_url' => 'http://localhost.example.com']],
             'timeout zero' => [['timeout' => 0]],
             'timeout string' => [['timeout' => '30']],
             'connect_timeout negative' => [['connect_timeout' => -1]],
@@ -177,6 +182,130 @@ final class ClientTest extends TestCase
         $client->paymentMethods->all();
 
         $this->assertSame('http://127.0.0.1:3043/v1/payment-methods', $this->transport->lastRequest()->getUrl());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function loopbackBaseUrls(): array
+    {
+        return [
+            'localhost' => ['http://localhost:3043'],
+            'ipv4 loopback' => ['http://127.0.0.1:3043'],
+            'ipv6 loopback' => ['http://[::1]:3043'],
+            'upper case' => ['HTTP://LOCALHOST:3043'],
+            'https anywhere' => ['https://api-local.coolpay.id'],
+        ];
+    }
+
+    /**
+     * @dataProvider loopbackBaseUrls
+     */
+    public function testPlainHttpIsAcceptedOnlyForLoopbackHosts(string $url): void
+    {
+        $this->assertSame($url, $this->client(['base_url' => $url])->getBaseUrl());
+    }
+
+    public function testPlainHttpRefusalExplainsWhy(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('must use https');
+        $this->client(['base_url' => 'http://api.coolpay.id']);
+    }
+
+    public function testIsLoopbackHost(): void
+    {
+        $this->assertTrue(Client::isLoopbackHost('localhost'));
+        $this->assertTrue(Client::isLoopbackHost('127.0.0.1'));
+        $this->assertTrue(Client::isLoopbackHost('[::1]'));
+        $this->assertTrue(Client::isLoopbackHost('::1'));
+        $this->assertFalse(Client::isLoopbackHost('127.0.0.1.example.com'));
+        $this->assertFalse(Client::isLoopbackHost('api.coolpay.id'));
+        $this->assertFalse(Client::isLoopbackHost(''));
+    }
+
+    public function testSymfonyVarDumperNeverShowsTheKey(): void
+    {
+        $client = $this->client();
+        $this->transport->push(200, ['items' => []]);
+        $client->paymentMethods->all();
+        $request = $this->transport->lastRequest();
+
+        // What dd(), dump(), Laravel Telescope, Debugbar, and Ray render: VarDumper's cloner reads (array) $object.
+        $cloner = new \Symfony\Component\VarDumper\Cloner\VarCloner();
+        $dumper = new \Symfony\Component\VarDumper\Dumper\CliDumper();
+        foreach ([$client, $request, $client->checkoutSessions, [$client, $request]] as $value) {
+            $output = (string) $dumper->dump($cloner->cloneVar($value), true);
+            $this->assertStringNotContainsString(self::TEST_KEY, $output);
+            $this->assertStringNotContainsString(substr(self::TEST_KEY, 11, 20), $output);
+        }
+        $this->assertStringContainsString('[redacted]', (string) $dumper->dump($cloner->cloneVar($request), true));
+        // The request still sends the real header.
+        $this->assertSame('Bearer ' . self::TEST_KEY, $request->getHeader('Authorization'));
+    }
+
+    public function testVarExportArrayCastAndSerializeNeverShowTheKey(): void
+    {
+        $client = $this->client();
+        $this->transport->push(200, ['items' => []]);
+        $client->paymentMethods->all();
+        $request = $this->transport->lastRequest();
+
+        $outputs = [
+            // The client and its services reference each other: var_export() warns but still prints the properties.
+            @var_export($client, true),
+            var_export($request, true),
+            print_r((array) $client, true),
+            print_r((array) $request, true),
+            json_encode((array) $request),
+            serialize($request),
+        ];
+        foreach ($outputs as $output) {
+            $this->assertStringNotContainsString(substr(self::TEST_KEY, 11, 20), (string) $output);
+        }
+        $copy = unserialize(serialize($request));
+        $this->assertInstanceOf(Request::class, $copy);
+        $this->assertSame('[redacted]', $copy->getHeader('Authorization'));
+        $this->assertSame('Bearer ' . self::TEST_KEY, $request->getHeader('Authorization'));
+    }
+
+    public function testTheKeyIsReleasedWithTheLastHolder(): void
+    {
+        gc_collect_cycles(); // clients of earlier tests
+        $before = SecretStore::count();
+        $client = $this->client();
+        $this->transport->push(200, ['items' => []]);
+        $client->paymentMethods->all();
+        $this->assertSame($before + 2, SecretStore::count()); // the client key and the request's Authorization
+
+        $clone = clone $this->transport->lastRequest();
+        $this->transport->requests = [];
+        $this->assertSame('Bearer ' . self::TEST_KEY, $clone->getHeader('Authorization'));
+        unset($clone);
+        $this->assertSame($before + 1, SecretStore::count());
+
+        unset($client);
+        gc_collect_cycles(); // the client and its services reference each other
+        $this->assertSame($before, SecretStore::count());
+    }
+
+    public function testAClientThatFailsToBuildStoresNothing(): void
+    {
+        gc_collect_cycles();
+        $before = SecretStore::count();
+        try {
+            new Client(self::TEST_KEY, ['base_url' => 'http://api.coolpay.id']);
+        } catch (\InvalidArgumentException $e) {
+        }
+        $this->assertSame($before, SecretStore::count());
+    }
+
+    public function testAClientCannotBeCloned(): void
+    {
+        $client = $this->client();
+        $this->expectException(\LogicException::class);
+        $copy = clone $client;
+        $this->assertNotSame($client, $copy);
     }
 
     public function testVarDumpPrintRAndDebugInfoNeverShowTheKey(): void

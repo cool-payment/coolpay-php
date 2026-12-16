@@ -192,8 +192,8 @@ final class RequestBuildingTest extends TestCase
         $this->transport->push(200, [])->push(200, [])->push(200, [])->push(200, [])->push(200, []);
 
         $client->checkoutSessions->retrieve('0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b');
-        $client->transactions->retrieve('../admin?x=1#y');
-        $client->transactions->close('TEST OP/0001');
+        $client->transactions->retrieve('admin?x=1#y');
+        $client->transactions->close('TEST OP 0001');
         $client->paymentLinks->retrieve('a+b c');
         $client->checkoutSessions->retrieve('ü');
 
@@ -202,8 +202,8 @@ final class RequestBuildingTest extends TestCase
         }, $this->transport->requests);
         $this->assertSame([
             'https://api.coolpay.id/v1/checkout/sessions/0193a1b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b',
-            'https://api.coolpay.id/v1/transactions/..%2Fadmin%3Fx%3D1%23y',
-            'https://api.coolpay.id/v1/transactions/TEST%20OP%2F0001/close',
+            'https://api.coolpay.id/v1/transactions/admin%3Fx%3D1%23y',
+            'https://api.coolpay.id/v1/transactions/TEST%20OP%200001/close',
             'https://api.coolpay.id/v1/payment-links/a%2Bb%20c',
             'https://api.coolpay.id/v1/checkout/sessions/%C3%BC',
         ], $urls);
@@ -253,6 +253,66 @@ final class RequestBuildingTest extends TestCase
         $client = $this->client();
         $this->expectException(\InvalidArgumentException::class);
         $call($client);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function unsafeIdentifiers(): array
+    {
+        return [
+            'dot' => ['.'],
+            'dot dot' => ['..'],
+            'slash' => ['TEST/0001'],
+            'traversal' => ['../admin'],
+            'leading slash' => ['/TEST-0001'],
+            'backslash' => ['TEST\\0001'],
+            'newline' => ["TEST-0001\n"],
+            'nul' => ["TEST\0"],
+            'too long' => [str_repeat('A', 201)],
+        ];
+    }
+
+    /**
+     * @dataProvider unsafeIdentifiers
+     */
+    public function testIdentifiersThatCouldChangeTheRouteAreRefused(string $id): void
+    {
+        $client = $this->client();
+        foreach ([
+            static function () use ($client, $id) {
+                return $client->checkoutSessions->retrieve($id);
+            },
+            static function () use ($client, $id) {
+                return $client->transactions->retrieve($id);
+            },
+            static function () use ($client, $id) {
+                return $client->transactions->close($id);
+            },
+            static function () use ($client, $id) {
+                return $client->paymentLinks->retrieve($id);
+            },
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('Expected InvalidArgumentException for ' . json_encode($id));
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('not a valid CoolPay identifier', $e->getMessage());
+            }
+        }
+        $this->assertSame([], $this->transport->requests);
+    }
+
+    public function testDotsInsideAnIdentifierAreFine(): void
+    {
+        $client = $this->client();
+        $this->transport->push(200, [])->push(200, []);
+
+        $client->transactions->retrieve('...');
+        $client->transactions->retrieve('TEST.0001');
+
+        $this->assertSame('https://api.coolpay.id/v1/transactions/...', $this->transport->requests[0]->getUrl());
+        $this->assertSame('https://api.coolpay.id/v1/transactions/TEST.0001', $this->transport->requests[1]->getUrl());
     }
 
     public function testQueryEncoding(): void

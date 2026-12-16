@@ -13,6 +13,7 @@ use CoolPay\Http\Request;
 use CoolPay\Http\Response;
 use CoolPay\Http\StreamTransport;
 use CoolPay\Http\TransportInterface;
+use CoolPay\Internal\SecretStore;
 use CoolPay\Service\CheckoutSessionService;
 use CoolPay\Service\PaymentLinkService;
 use CoolPay\Service\PaymentMethodService;
@@ -22,7 +23,7 @@ use CoolPay\Service\TransactionService;
  * Client of the CoolPay Merchant API.
  *
  *     $coolpay = new \CoolPay\Client(getenv('COOLPAY_SECRET_KEY'));
- *     $session = $coolpay->checkoutSessions->create([...], ['idempotency_key' => 'order-123']);
+ *     $session = $coolpay->checkoutSessions->create([...], ['idempotency_key' => 'order-123-150000-1']);
  *
  * Every method returns the decoded JSON response as an associative array and throws a
  * CoolPay\Exception\CoolPayException subclass on failure.
@@ -73,8 +74,13 @@ final class Client
         'sleeper' => null,
     ];
 
-    /** @var string */
-    private $secretKey;
+    /**
+     * Handle of the secret key in SecretStore. The key itself is never an object property, so debug dumps that read
+     * properties directly (Symfony VarDumper, var_export()) cannot show it.
+     *
+     * @var string
+     */
+    private $keyHandle = '';
 
     /** @var string */
     private $mode;
@@ -116,8 +122,8 @@ final class Client
         string $secretKey,
         array $options = []
     ) {
-        $this->secretKey = self::validateKey($secretKey);
-        $this->mode = strpos($this->secretKey, 'cp_live_') === 0 ? self::MODE_LIVE : self::MODE_SANDBOX;
+        $secretKey = self::validateKey($secretKey);
+        $this->mode = strpos($secretKey, 'cp_live_') === 0 ? self::MODE_LIVE : self::MODE_SANDBOX;
 
         $unknown = array_diff(array_keys($options), array_keys(self::DEFAULT_OPTIONS));
         if ($unknown !== []) {
@@ -164,6 +170,24 @@ final class Client
             'paymentLinks' => new PaymentLinkService($this),
             'paymentMethods' => new PaymentMethodService($this),
         ];
+
+        // Last, after every check that can throw: a constructor that throws never runs __destruct().
+        $this->keyHandle = SecretStore::put($secretKey);
+    }
+
+    public function __destruct()
+    {
+        if ($this->keyHandle !== '') {
+            SecretStore::release($this->keyHandle);
+        }
+    }
+
+    /**
+     * A client is not cloned: build another one from your configuration.
+     */
+    public function __clone()
+    {
+        throw new \LogicException('A CoolPay\Client cannot be cloned; build a new one from your configuration.');
     }
 
     /**
@@ -220,7 +244,7 @@ final class Client
         }
 
         $headers = [
-            'Authorization' => 'Bearer ' . $this->secretKey,
+            'Authorization' => 'Bearer ' . SecretStore::get($this->keyHandle),
             'Accept' => 'application/json',
             'User-Agent' => $this->userAgent,
         ];
@@ -304,7 +328,7 @@ final class Client
     public function __debugInfo(): array
     {
         return [
-            'secretKey' => self::maskKey($this->secretKey),
+            'secretKey' => self::maskKey(SecretStore::get($this->keyHandle)),
             'mode' => $this->mode,
             'baseUrl' => $this->baseUrl,
             'timeout' => $this->timeout,
@@ -382,10 +406,26 @@ final class Client
             || isset($parts['fragment'])
             || isset($parts['user'])
         ) {
-            throw new \InvalidArgumentException('The base_url option must be an http(s) URL without a query, such as https://api.coolpay.id.');
+            throw new \InvalidArgumentException('The base_url option must be an https URL without a query, such as https://api.coolpay.id.');
+        }
+        if (strtolower($parts['scheme']) !== 'https' && !self::isLoopbackHost($parts['host'])) {
+            throw new \InvalidArgumentException(
+                'The base_url option must use https (the secret key travels in every request); plain http is allowed only for localhost, 127.0.0.1, and ::1.'
+            );
         }
 
         return rtrim($value, '/');
+    }
+
+    /**
+     * Whether a URL host is the local machine: `localhost`, `127.0.0.1`, or `::1`. Plain http is accepted only there,
+     * for a CoolPay stack running on the same machine.
+     */
+    public static function isLoopbackHost(string $host): bool
+    {
+        $host = strtolower(trim($host, '[]'));
+
+        return in_array($host, ['localhost', '127.0.0.1', '::1'], true);
     }
 
     /**

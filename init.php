@@ -28,6 +28,7 @@ require_once __DIR__ . '/src/Exception/ServerException.php';
 require_once __DIR__ . '/src/Exception/NetworkException.php';
 require_once __DIR__ . '/src/Exception/SignatureVerificationException.php';
 require_once __DIR__ . '/src/Exception/UnexpectedValueException.php';
+require_once __DIR__ . '/src/Internal/SecretStore.php';
 require_once __DIR__ . '/src/Http/TransportInterface.php';
 require_once __DIR__ . '/src/Http/Request.php';
 require_once __DIR__ . '/src/Http/Response.php';

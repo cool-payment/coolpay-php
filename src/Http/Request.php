@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace CoolPay\Http;
 
+use CoolPay\Internal\SecretStore;
+
 /**
- * One outgoing HTTP request, immutable. The `Authorization` header is hidden from var_dump() and
- * print_r() output.
+ * One outgoing HTTP request, immutable. The `Authorization` header value is not kept in the object: dumps of any
+ * kind (var_dump(), print_r(), var_export(), Symfony VarDumper, serialize()) show `[redacted]` instead.
  */
 final class Request
 {
+    private const REDACTED = '[redacted]';
+
     /** @var string */
     private $method;
 
@@ -28,6 +32,9 @@ final class Request
     /** @var float */
     private $connectTimeout;
 
+    /** @var string handle of the Authorization value in SecretStore, '' without one */
+    private $authorization = '';
+
     /**
      * @param array<string, string> $headers header name => value
      */
@@ -41,10 +48,30 @@ final class Request
     ) {
         $this->method = strtoupper($method);
         $this->url = $url;
-        $this->headers = $headers;
         $this->body = $body;
         $this->timeout = $timeout;
         $this->connectTimeout = $connectTimeout;
+        foreach ($headers as $name => $value) {
+            if (strcasecmp((string) $name, 'Authorization') === 0 && $this->authorization === '') {
+                $this->authorization = SecretStore::put((string) $value);
+                $headers[$name] = self::REDACTED;
+            }
+        }
+        $this->headers = $headers;
+    }
+
+    public function __destruct()
+    {
+        if ($this->authorization !== '') {
+            SecretStore::release($this->authorization);
+        }
+    }
+
+    public function __clone()
+    {
+        if ($this->authorization !== '') {
+            SecretStore::retain($this->authorization);
+        }
     }
 
     /** The HTTP method in upper case, for example `POST`. */
@@ -66,13 +93,23 @@ final class Request
      */
     public function getHeaders(): array
     {
-        return $this->headers;
+        $headers = $this->headers;
+        if ($this->authorization !== '') {
+            foreach ($headers as $name => $value) {
+                if (strcasecmp((string) $name, 'Authorization') === 0) {
+                    $headers[$name] = SecretStore::get($this->authorization);
+                    break;
+                }
+            }
+        }
+
+        return $headers;
     }
 
     /** A header value by case-insensitive name, or null. */
     public function getHeader(string $name): ?string
     {
-        foreach ($this->headers as $key => $value) {
+        foreach ($this->getHeaders() as $key => $value) {
             if (strcasecmp($key, $name) === 0) {
                 return $value;
             }
@@ -104,20 +141,46 @@ final class Request
      */
     public function __debugInfo(): array
     {
-        $headers = $this->headers;
-        foreach ($headers as $name => $value) {
-            if (strcasecmp($name, 'Authorization') === 0) {
-                $headers[$name] = '[redacted]';
-            }
-        }
-
         return [
             'method' => $this->method,
             'url' => $this->url,
-            'headers' => $headers,
+            'headers' => $this->headers,
             'body' => $this->body,
             'timeout' => $this->timeout,
             'connectTimeout' => $this->connectTimeout,
         ];
+    }
+
+    /**
+     * Serialized without the Authorization value (it shows as `[redacted]`).
+     *
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        return [
+            'method' => $this->method,
+            'url' => $this->url,
+            'headers' => $this->headers,
+            'body' => $this->body,
+            'timeout' => $this->timeout,
+            'connectTimeout' => $this->connectTimeout,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function __unserialize(array $data): void
+    {
+        $this->method = (string) ($data['method'] ?? 'GET');
+        $this->url = (string) ($data['url'] ?? '');
+        /** @var array<string, string> $headers */
+        $headers = is_array($data['headers'] ?? null) ? $data['headers'] : [];
+        $this->headers = $headers;
+        $this->body = isset($data['body']) ? (string) $data['body'] : null;
+        $this->timeout = (float) ($data['timeout'] ?? 30);
+        $this->connectTimeout = (float) ($data['connectTimeout'] ?? 10);
+        $this->authorization = '';
     }
 }
