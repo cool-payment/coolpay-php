@@ -306,4 +306,75 @@ final class WebhookTest extends TestCase
         $this->assertSame('X-CoolPay-Signature', Webhook::SIGNATURE_HEADER);
         $this->assertSame('X-CoolPay-Event', Webhook::EVENT_HEADER);
     }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function surroundingWhitespace(): array
+    {
+        return ['trailing LF' => ["\n"], 'trailing CRLF' => ["\r\n"], 'spaces and tab' => [" \t"]];
+    }
+
+    /**
+     * @dataProvider surroundingWhitespace
+     */
+    public function testWhitespaceAroundTheSecretIsIgnoredEverywhere(string $space): void
+    {
+        $pasted = $space === " \t" ? $space . self::SECRET . $space : self::SECRET . $space;
+        $signature = self::sign(self::BODY);
+
+        // A secret read from an env file with its line break used to pass the mode check and then fail
+        // every callback with 401, holding the callback queue.
+        $this->assertSame($signature, Webhook::computeSignature(self::BODY, $pasted));
+        $this->assertTrue(Webhook::verifySignature(self::BODY, $signature, $pasted));
+        $this->assertSame('TEST-0007', Webhook::constructEvent(self::BODY, $signature, $pasted)['reference']);
+        $this->assertSame('TEST-0007', Webhook::constructEvent(self::BODY, $signature, ['', $pasted])['reference']);
+        $this->assertSame('sandbox', Webhook::verify(self::BODY, $signature, [$pasted]));
+        $this->assertSame('sandbox', Webhook::secretMode($pasted));
+        $this->assertSame(self::SECRET, Webhook::normalizeSecret($pasted));
+    }
+
+    public function testABlankSecretCountsAsNone(): void
+    {
+        $this->assertSame('', Webhook::normalizeSecret(" \r\n"));
+        $this->assertFalse(Webhook::verifySignature(self::BODY, self::sign(self::BODY), "\n"));
+
+        $this->expectException(SignatureVerificationException::class);
+        $this->expectExceptionMessage('No callback secret configured');
+        Webhook::constructEvent(self::BODY, self::sign(self::BODY), [" \n", "\r\n"]);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function brokenSecrets(): array
+    {
+        return [
+            'space inside' => ['cp_test_whsec_dGVzdC1j YWxsYmFjaw'],
+            'line break inside' => ["cp_test_whsec_dGVzdC1j\nYWxsYmFjaw"],
+            'tab inside' => ["cp_test_whsec_dGVzdC1j\tYWxsYmFjaw"],
+        ];
+    }
+
+    /**
+     * @dataProvider brokenSecrets
+     */
+    public function testWhitespaceInsideTheSecretIsAConfigurationError(string $secret): void
+    {
+        $this->assertNull(Webhook::secretMode($secret));
+        foreach ([
+            static fn () => Webhook::verifySignature(self::BODY, self::sign(self::BODY), $secret),
+            static fn () => Webhook::computeSignature(self::BODY, $secret),
+            static fn () => Webhook::constructEvent(self::BODY, self::sign(self::BODY), [self::SECRET, $secret]),
+            static fn () => Webhook::verify(self::BODY, self::sign(self::BODY), [self::SECRET, $secret]),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('A secret with whitespace inside must be refused.');
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('whitespace or a line break inside', $e->getMessage());
+                $this->assertStringNotContainsString('YWxsYmFjaw', $e->getMessage());
+            }
+        }
+    }
 }

@@ -67,6 +67,11 @@ final class Webhook
     /**
      * The signature header value CoolPay sends for a body: `sha256=<lowercase hex>`. Useful to
      * build signed callbacks in your own tests.
+     *
+     * Every method of this class takes the secret as normalizeSecret() returns it, so whitespace
+     * around a pasted secret (a trailing newline from an env file) never changes the result.
+     *
+     * @throws \InvalidArgumentException when the secret has whitespace inside (see normalizeSecret())
      */
     public static function computeSignature(
         string $rawBody,
@@ -74,12 +79,36 @@ final class Webhook
         #[\SensitiveParameter]
         string $callbackSecret
     ): string {
-        return 'sha256=' . hash_hmac('sha256', $rawBody, $callbackSecret);
+        return 'sha256=' . hash_hmac('sha256', $rawBody, self::normalizeSecret($callbackSecret));
+    }
+
+    /**
+     * The callback secret without surrounding whitespace ('' for an empty or blank one). This is the
+     * one place that cleans a secret; computeSignature(), verifySignature(), verify(), secretMode(),
+     * and constructEvent() all use it.
+     *
+     * @throws \InvalidArgumentException when whitespace or a control character remains inside the
+     *                                   secret: it was copied wrongly, and no callback could verify
+     */
+    public static function normalizeSecret(
+        // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
+        #[\SensitiveParameter]
+        string $callbackSecret
+    ): string {
+        $secret = trim($callbackSecret, " \t\n\r\0\x0B");
+        if (preg_match('/[\s\x00-\x1F\x7F]/', $secret) === 1) {
+            throw new \InvalidArgumentException('The CoolPay callback secret contains whitespace or a line break inside; copy it again from the CoolPay Dashboard.');
+        }
+
+        return $secret;
     }
 
     /**
      * Whether $signatureHeader is the valid signature of $rawBody (constant-time comparison).
-     * False for a missing, empty, or malformed header and for an empty secret.
+     * False for a missing, empty, or malformed header and for an empty secret. Whitespace around the
+     * secret is ignored.
+     *
+     * @throws \InvalidArgumentException when the secret has whitespace inside (a configuration error)
      */
     public static function verifySignature(
         string $rawBody,
@@ -88,6 +117,7 @@ final class Webhook
         #[\SensitiveParameter]
         string $callbackSecret
     ): bool {
+        $callbackSecret = self::normalizeSecret($callbackSecret);
         if ($callbackSecret === '' || $signatureHeader === null) {
             return false;
         }
@@ -107,7 +137,7 @@ final class Webhook
      * @param list<string> $callbackSecrets
      *
      * @throws \InvalidArgumentException when a secret does not start with cp_test_whsec_ or cp_live_whsec_
-     *                                   (its mode cannot be told)
+     *                                   (its mode cannot be told), or has whitespace inside
      */
     public static function verify(
         string $rawBody,
@@ -131,14 +161,20 @@ final class Webhook
     }
 
     /**
-     * `sandbox` for a `cp_test_whsec_` callback secret, `live` for `cp_live_whsec_`, otherwise null.
+     * `sandbox` for a `cp_test_whsec_` callback secret, `live` for `cp_live_whsec_`, otherwise null
+     * (also for a secret with whitespace inside, which cannot verify anything). Whitespace around the
+     * secret is ignored, as everywhere in this class.
      */
     public static function secretMode(
         // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
         #[\SensitiveParameter]
         string $callbackSecret
     ): ?string {
-        $callbackSecret = trim($callbackSecret, " \t\n\r\0\x0B");
+        try {
+            $callbackSecret = self::normalizeSecret($callbackSecret);
+        } catch (\InvalidArgumentException $e) {
+            return null;
+        }
         foreach (self::SECRET_MODES as $prefix => $mode) {
             if (strpos($callbackSecret, $prefix) === 0 && strlen($callbackSecret) > strlen($prefix)) {
                 return $mode;
@@ -171,8 +207,8 @@ final class Webhook
      * `method`, `paid_at`, `sandbox`, ...) are passed through as sent.
      *
      * $callbackSecrets is one secret or a list (for example the sandbox and the live secret); the body
-     * is accepted when any of them verifies. Empty strings in a list are skipped. Use verify() to learn
-     * which mode signed it.
+     * is accepted when any of them verifies. Empty or blank strings in a list are skipped, and whitespace
+     * around a secret is ignored. Use verify() to learn which mode signed it.
      *
      * @param string|list<string> $callbackSecrets
      *
@@ -180,6 +216,7 @@ final class Webhook
      *
      * @throws SignatureVerificationException when the signature is missing, malformed, or wrong (answer 401)
      * @throws UnexpectedValueException       when the verified body is not a callback object
+     * @throws \InvalidArgumentException      when a secret has whitespace inside (a configuration error)
      */
     public static function constructEvent(
         string $rawBody,
@@ -240,6 +277,7 @@ final class Webhook
             if (!is_string($secret)) {
                 throw new \InvalidArgumentException('The callback secret must be a string or a list of strings.');
             }
+            $secret = self::normalizeSecret($secret);
             if ($secret !== '') {
                 $secrets[] = $secret;
             }
