@@ -272,7 +272,7 @@ $coolpay->checkoutSessions->create($params, ['idempotency_key' => 'order-123-254
 
 - Tanpa `idempotency_key`, library membuat UUID v4 acak untuk satu panggilan itu. Kunci ini hanya melindungi percobaan ulang otomatis di dalam panggilan yang sama, tidak melindungi klik ganda.
 - Kunci yang sama dengan body yang sama mengembalikan jawaban pertama (sesi yang sama, token yang sama) selama 24 jam, walaupun sesi itu sudah kedaluwarsa.
-- Kunci yang sama dengan body berbeda ditolak 422 (`ValidationException`, kode `validation`). Bila nominal pesanan berubah, pakai kunci baru.
+- Kunci yang sama dengan body berbeda ditolak 422 (`ValidationException`, kode `validation`; `$e->isIdempotencyKeyReused()` bernilai `true`). Bila nominal pesanan berubah, pakai kunci baru. Penolakan ini juga terjadi bila sesi sebelumnya berhasil dibuat tetapi jawabannya tidak sempat tersimpan, lalu isi pesanan berubah dengan nominal yang sama. Kunci itu tidak akan berhasil lagi selama 24 jam, jadi naikkan nomor percobaan dan kirim ulang (batasi beberapa kali, lalu tampilkan error).
 - `ConflictException` (409) pada `POST` dengan pesan bahwa permintaan dengan kunci yang sama masih diproses berarti permintaan pertama belum selesai. Library tidak mengulangnya otomatis. Coba lagi beberapa detik kemudian dengan `idempotency_key` yang **sama**: Anda akan menerima hasil permintaan pertama, bukan sesi kedua.
 - Kunci: 1 sampai 255 karakter ASCII yang bisa dicetak.
 

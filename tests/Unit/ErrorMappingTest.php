@@ -113,6 +113,26 @@ final class ErrorMappingTest extends TestCase
         }
     }
 
+    public function testAReusedIdempotencyKeyIsRecognised(): void
+    {
+        $client = $this->client();
+        // The answer of the dev stack, observed 16 Dec 2026: no details, only the message.
+        $this->transport->push(422, ['errorCode' => 'validation', 'message' => 'This idempotency key was already used for a different request.']);
+        $this->transport->push(422, ['errorCode' => 'validation', 'message' => 'Request validation failed', 'details' => ['issues' => [['path' => 'amount', 'message' => 'Too small']]]]);
+        $this->transport->push(422, ['errorCode' => 'amount_mismatch', 'message' => 'x', 'details' => ['amount' => 1]]);
+
+        $answers = [];
+        for ($i = 0; $i < 3; $i++) {
+            try {
+                $client->checkoutSessions->create(['merchant_ref' => 'X'], ['idempotency_key' => 'order-1-15000-1']);
+            } catch (ValidationException $e) {
+                $answers[] = $e->isIdempotencyKeyReused();
+            }
+        }
+
+        $this->assertSame([true, false, false], $answers);
+    }
+
     public function testRateLimitRetryAfterFromHeader(): void
     {
         $client = $this->client(['max_retries' => 0]);

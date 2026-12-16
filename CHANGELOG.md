@@ -29,7 +29,8 @@ All notable changes to this project are documented in this file. The format foll
 - Exceptions per HTTP status (`AuthenticationException`, `PermissionException`, `NotFoundException`,
   `ConflictException`, `GoneException`, `ValidationException`, `RateLimitException`, `ServerException`)
   with the API `errorCode`, `details`, and `X-Request-Id`; `NetworkException`,
-  `UnexpectedValueException`, and `SignatureVerificationException`.
+  `UnexpectedValueException`, and `SignatureVerificationException`. `ValidationException::isIdempotencyKeyReused()`
+  tells the 422 for an `Idempotency-Key` already used with another body.
 - HTTP transports on ext-curl and on PHP streams (no ext-curl needed), and `TransportInterface` for
   platform HTTP clients such as `wp_remote_request()`.
 - `CoolPay\Webhook` to verify `X-CoolPay-Signature` callbacks and decode them. `constructEvent()` takes one
