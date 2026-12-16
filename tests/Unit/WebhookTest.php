@@ -176,6 +176,125 @@ final class WebhookTest extends TestCase
         Webhook::constructEvent($body, self::sign($body), self::SECRET);
     }
 
+    private const LIVE_SECRET = 'cp_live_whsec_bGl2ZS1jYWxsYmFjay1zZWNyZXQtZm9yLXVuaXQtdGVzdHM';
+
+    public function testConstructEventAcceptsAListOfSecrets(): void
+    {
+        $sandboxSigned = Webhook::constructEvent(self::BODY, self::sign(self::BODY), [self::SECRET, self::LIVE_SECRET]);
+        $liveSigned = Webhook::constructEvent(self::BODY, self::sign(self::BODY, self::LIVE_SECRET), [self::SECRET, self::LIVE_SECRET]);
+
+        $this->assertSame('TEST-0007', $sandboxSigned['reference']);
+        $this->assertSame('TEST-0007', $liveSigned['reference']);
+    }
+
+    public function testEmptySecretsInTheListAreSkipped(): void
+    {
+        $event = Webhook::constructEvent(self::BODY, self::sign(self::BODY), ['', self::SECRET]);
+        $this->assertSame('TEST-0007', $event['reference']);
+
+        $this->expectException(SignatureVerificationException::class);
+        $this->expectExceptionMessage('No callback secret');
+        Webhook::constructEvent(self::BODY, self::sign(self::BODY, ''), ['', '']);
+    }
+
+    public function testAListWithoutTheSigningSecretIsRefused(): void
+    {
+        try {
+            Webhook::constructEvent(self::BODY, self::sign(self::BODY, 'cp_test_whsec_someone_else'), [self::SECRET, self::LIVE_SECRET]);
+            $this->fail('Expected SignatureVerificationException');
+        } catch (SignatureVerificationException $e) {
+            $this->assertStringContainsString('any of the 2 callback secrets', $e->getMessage());
+            $this->assertStringNotContainsString(self::SECRET, $e->getMessage());
+            $this->assertStringNotContainsString(self::LIVE_SECRET, $e->getMessage());
+        }
+    }
+
+    /**
+     * @return array<string, array{mixed}>
+     */
+    public function invalidSecretArguments(): array
+    {
+        return [
+            'integer' => [123],
+            'null' => [null],
+            'list with a non-string' => [[self::SECRET, 42]],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidSecretArguments
+     *
+     * @param mixed $secrets
+     */
+    public function testInvalidSecretArgumentIsRefused($secrets): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        Webhook::constructEvent(self::BODY, self::sign(self::BODY), $secrets);
+    }
+
+    public function testVerifyTellsTheModeOfTheSecretThatSigned(): void
+    {
+        $secrets = [self::SECRET, self::LIVE_SECRET];
+
+        $this->assertSame('sandbox', Webhook::verify(self::BODY, self::sign(self::BODY), $secrets));
+        $this->assertSame('live', Webhook::verify(self::BODY, self::sign(self::BODY, self::LIVE_SECRET), $secrets));
+        $this->assertSame('live', Webhook::verify(self::BODY, self::sign(self::BODY, self::LIVE_SECRET), ['', self::LIVE_SECRET]));
+        $this->assertNull(Webhook::verify(self::BODY, self::sign(self::BODY, 'cp_live_whsec_other'), $secrets));
+        $this->assertNull(Webhook::verify(self::BODY, null, $secrets));
+        $this->assertNull(Webhook::verify(self::BODY, 'sha256=' . str_repeat('0', 64), $secrets));
+        $this->assertNull(Webhook::verify(self::BODY, self::sign(self::BODY), []));
+        $this->assertNull(Webhook::verify(str_replace('50000', '5000', self::BODY), self::sign(self::BODY), $secrets));
+    }
+
+    public function testVerifyRefusesASecretWhoseModeIsUnknown(): void
+    {
+        try {
+            Webhook::verify(self::BODY, self::sign(self::BODY, 'whsec_plain'), [self::SECRET, 'whsec_plain']);
+            $this->fail('Expected InvalidArgumentException');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('cp_test_whsec_', $e->getMessage());
+            $this->assertStringNotContainsString('whsec_plain', $e->getMessage());
+        }
+    }
+
+    public function testSecretMode(): void
+    {
+        $this->assertSame('sandbox', Webhook::secretMode(self::SECRET));
+        $this->assertSame('live', Webhook::secretMode(' ' . self::LIVE_SECRET . "\n"));
+        $this->assertNull(Webhook::secretMode('cp_test_whsec_'));
+        $this->assertNull(Webhook::secretMode('cp_test_sk_abc'));
+        $this->assertNull(Webhook::secretMode(''));
+    }
+
+    public function testEventMode(): void
+    {
+        $this->assertSame('sandbox', Webhook::eventMode(['sandbox' => true]));
+        $this->assertSame('live', Webhook::eventMode(['sandbox' => false]));
+        $this->assertNull(Webhook::eventMode([]));
+        $this->assertNull(Webhook::eventMode(['sandbox' => 'true']));
+        $this->assertNull(Webhook::eventMode(['sandbox' => 1]));
+    }
+
+    public function testTheDocumentedModeCheckIgnoresTheInactiveModeAndADisagreeingFlag(): void
+    {
+        $secrets = [self::SECRET, self::LIVE_SECRET];
+        $apply = static function (string $body, string $signature, string $activeMode) use ($secrets): bool {
+            $event = Webhook::constructEvent($body, $signature, $secrets);
+            $mode = Webhook::verify($body, $signature, $secrets);
+
+            return $mode === $activeMode && Webhook::eventMode($event) === $mode;
+        };
+        $liveBody = str_replace('"sandbox":true', '"sandbox":false', self::BODY);
+
+        $this->assertTrue($apply(self::BODY, self::sign(self::BODY), 'sandbox'));
+        $this->assertTrue($apply($liveBody, self::sign($liveBody, self::LIVE_SECRET), 'live'));
+        // A sandbox callback while the shop runs live (and the other way round): verified, but ignored.
+        $this->assertFalse($apply(self::BODY, self::sign(self::BODY), 'live'));
+        $this->assertFalse($apply($liveBody, self::sign($liveBody, self::LIVE_SECRET), 'sandbox'));
+        // Signed with the live secret but flagged sandbox: ignored.
+        $this->assertFalse($apply(self::BODY, self::sign(self::BODY, self::LIVE_SECRET), 'live'));
+    }
+
     public function testEventAndStatusConstants(): void
     {
         $this->assertSame('payment.succeeded', Webhook::EVENT_PAYMENT_SUCCEEDED);

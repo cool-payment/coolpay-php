@@ -14,14 +14,21 @@ use CoolPay\Exception\UnexpectedValueException;
  * of the raw body with your callback secret (`cp_test_whsec_...` or `cp_live_whsec_...`). Verify
  * the RAW body exactly as received (file_get_contents('php://input')), never a re-encoded array.
  *
+ * Sandbox and live callbacks of one merchant go to the SAME callback URL through one ordered queue,
+ * and a refused callback is retried for about an hour while it holds every later one. So pass the
+ * callback secrets of both modes when you have them, and ignore (answer 200) a verified callback of
+ * the mode you are not using:
+ *
+ *     $secrets = [$sandboxCallbackSecret, $liveCallbackSecret];   // empty strings are skipped
  *     try {
- *         $event = \CoolPay\Webhook::constructEvent(
- *             file_get_contents('php://input'),
- *             $_SERVER['HTTP_X_COOLPAY_SIGNATURE'] ?? null,
- *             $callbackSecret
- *         );
+ *         $event = \CoolPay\Webhook::constructEvent($rawBody, $signature, $secrets);
  *     } catch (\CoolPay\Exception\SignatureVerificationException $e) {
- *         http_response_code(401);
+ *         http_response_code(401);   // no secret verifies
+ *         exit;
+ *     }
+ *     $mode = \CoolPay\Webhook::verify($rawBody, $signature, $secrets);   // "sandbox" or "live"
+ *     if ($mode !== $activeMode || \CoolPay\Webhook::eventMode($event) !== $mode) {
+ *         http_response_code(200);   // log it; never touch an order
  *         exit;
  *     }
  */
@@ -47,6 +54,11 @@ final class Webhook
     public const STATUS_EXPIRED = 'EXPIRED';
 
     private const SIGNATURE_PATTERN = '/^sha256=([0-9a-fA-F]{64})$/';
+
+    private const SECRET_MODES = [
+        'cp_test_whsec_' => Client::MODE_SANDBOX,
+        'cp_live_whsec_' => Client::MODE_LIVE,
+    ];
 
     private function __construct()
     {
@@ -87,9 +99,82 @@ final class Webhook
     }
 
     /**
+     * The mode of the callback secret that signed this body: `sandbox` (`cp_test_whsec_`) or `live`
+     * (`cp_live_whsec_`), or null when none of them verifies. Each secret is checked in constant time
+     * and all of them are always checked. Empty strings in the list are skipped, so you can pass both
+     * configured secrets as they are.
+     *
+     * @param list<string> $callbackSecrets
+     *
+     * @throws \InvalidArgumentException when a secret does not start with cp_test_whsec_ or cp_live_whsec_
+     *                                   (its mode cannot be told)
+     */
+    public static function verify(
+        string $rawBody,
+        ?string $signatureHeader,
+        // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
+        #[\SensitiveParameter]
+        array $callbackSecrets
+    ): ?string {
+        $secrets = self::secretList($callbackSecrets);
+        $modes = [];
+        foreach ($secrets as $secret) {
+            $mode = self::secretMode($secret);
+            if ($mode === null) {
+                throw new \InvalidArgumentException('A CoolPay callback secret starts with cp_test_whsec_ (sandbox) or cp_live_whsec_ (live); one of the configured secrets does not.');
+            }
+            $modes[] = $mode;
+        }
+        $index = self::matchingSecret($rawBody, $signatureHeader, $secrets);
+
+        return $index === null ? null : $modes[$index];
+    }
+
+    /**
+     * `sandbox` for a `cp_test_whsec_` callback secret, `live` for `cp_live_whsec_`, otherwise null.
+     */
+    public static function secretMode(
+        // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
+        #[\SensitiveParameter]
+        string $callbackSecret
+    ): ?string {
+        $callbackSecret = trim($callbackSecret, " \t\n\r\0\x0B");
+        foreach (self::SECRET_MODES as $prefix => $mode) {
+            if (strpos($callbackSecret, $prefix) === 0 && strlen($callbackSecret) > strlen($prefix)) {
+                return $mode;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The mode a decoded callback says it belongs to: `sandbox` when its `sandbox` field is true,
+     * `live` when it is false, null when the field is missing or not a boolean. Compare it with the
+     * mode from verify(): a callback whose flag disagrees with the secret that signed it is ignored.
+     *
+     * @param array<string, mixed> $event
+     */
+    public static function eventMode(array $event): ?string
+    {
+        $flag = $event['sandbox'] ?? null;
+        if ($flag === true) {
+            return Client::MODE_SANDBOX;
+        }
+
+        return $flag === false ? Client::MODE_LIVE : null;
+    }
+
+    /**
      * Verifies the signature, then decodes the body. The result always has string `event`,
      * `reference`, and `status`; other fields (`merchant_ref`, `amount`, `fee`, `total_paid`,
      * `method`, `paid_at`, `sandbox`, ...) are passed through as sent.
+     *
+     * $callbackSecrets is one secret or a list (for example the sandbox and the live secret); the body
+     * is accepted when any of them verifies. Empty strings in a list are skipped. Use verify() to learn
+     * which mode signed it.
+     *
+     * @param string|list<string> $callbackSecrets
      *
      * @return array<string, mixed>
      *
@@ -101,9 +186,10 @@ final class Webhook
         ?string $signatureHeader,
         // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
         #[\SensitiveParameter]
-        string $callbackSecret
+        $callbackSecrets
     ): array {
-        if ($callbackSecret === '') {
+        $secrets = self::secretList($callbackSecrets);
+        if ($secrets === []) {
             throw new SignatureVerificationException('No callback secret configured: cannot verify the CoolPay callback.');
         }
         if ($signatureHeader === null || trim($signatureHeader, " \t\n\r\0\x0B") === '') {
@@ -112,8 +198,11 @@ final class Webhook
         if (preg_match(self::SIGNATURE_PATTERN, trim($signatureHeader, " \t\n\r\0\x0B")) !== 1) {
             throw new SignatureVerificationException('The ' . self::SIGNATURE_HEADER . ' header is malformed: expected sha256=<64 hex characters>.');
         }
-        if (!self::verifySignature($rawBody, $signatureHeader, $callbackSecret)) {
-            throw new SignatureVerificationException('The ' . self::SIGNATURE_HEADER . ' header does not match the body and callback secret.');
+        if (self::matchingSecret($rawBody, $signatureHeader, $secrets) === null) {
+            throw new SignatureVerificationException(
+                'The ' . self::SIGNATURE_HEADER . ' header does not match the body and '
+                . (count($secrets) === 1 ? 'callback secret.' : 'any of the ' . count($secrets) . ' callback secrets.')
+            );
         }
 
         $event = json_decode($rawBody, true, 64, JSON_BIGINT_AS_STRING);
@@ -128,5 +217,57 @@ final class Webhook
 
         /** @var array<string, mixed> $event */
         return $event;
+    }
+
+    /**
+     * @param mixed $callbackSecrets
+     *
+     * @return list<string>
+     */
+    private static function secretList(
+        // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
+        #[\SensitiveParameter]
+        $callbackSecrets
+    ): array {
+        if (is_string($callbackSecrets)) {
+            $callbackSecrets = [$callbackSecrets];
+        }
+        if (!is_array($callbackSecrets)) {
+            throw new \InvalidArgumentException('The callback secret must be a string or a list of strings.');
+        }
+        $secrets = [];
+        foreach ($callbackSecrets as $secret) {
+            if (!is_string($secret)) {
+                throw new \InvalidArgumentException('The callback secret must be a string or a list of strings.');
+            }
+            if ($secret !== '') {
+                $secrets[] = $secret;
+            }
+        }
+
+        return $secrets;
+    }
+
+    /**
+     * Index of the secret that verifies the body, or null. Every secret is checked (constant time
+     * each), also after a match, so the time taken does not tell which one matched.
+     *
+     * @param list<string> $secrets
+     */
+    private static function matchingSecret(
+        string $rawBody,
+        ?string $signatureHeader,
+        // phpcs:ignore PHPCompatibility.Attributes.NewAttributes.PHPNativeAttributeFound -- a comment before PHP 8.0, hides the value from traces since 8.2.
+        #[\SensitiveParameter]
+        array $secrets
+    ): ?int {
+        $match = null;
+        foreach ($secrets as $index => $secret) {
+            if (self::verifySignature($rawBody, $signatureHeader, $secret) && $match === null) {
+                $match = $index;
+            }
+        }
+
+        return $match;
     }
 }
