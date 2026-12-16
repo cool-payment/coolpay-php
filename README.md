@@ -186,9 +186,10 @@ switch ($event['event']) {
     case Webhook::EVENT_PAYMENT_SUCCEEDED: // status PAID
         markPaid($order, $event['reference'], $event['amount']);
         break;
-    case Webhook::EVENT_PAYMENT_FAILED:    // status FAILED
-    case Webhook::EVENT_PAYMENT_EXPIRED:   // status EXPIRED
-        markUnpaidUnlessAlreadyPaid($order);
+    case Webhook::EVENT_PAYMENT_FAILED:    // status FAILED, untuk satu tagihan
+    case Webhook::EVENT_PAYMENT_EXPIRED:   // status EXPIRED, untuk satu tagihan
+        // Jangan batalkan pesanan atau kembalikan stok di sini: pelanggan masih bisa membayar dengan metode lain.
+        addOrderNote($order, 'Tagihan ' . $event['reference'] . ' ' . $event['status']);
         break;
 }
 
@@ -199,12 +200,15 @@ Aturan penting:
 
 - Header dibaca dari `$_SERVER['HTTP_X_COOLPAY_SIGNATURE']`. CoolPay mengirim nama header dengan huruf kecil, jadi `getallheaders()['X-CoolPay-Signature']` tidak akan ketemu.
 - Proses sekali per pasangan (`reference`, `status`). Callback bisa datang lebih dari sekali dan tidak selalu berurutan.
+- `payment.failed` dan `payment.expired` berlaku untuk satu **tagihan** (`reference`), bukan untuk pesanan. Dalam sesi yang sama pelanggan bisa memilih metode lain dan membayar tagihan baru. Anggap pesanan belum dibayar sampai semua sesinya berakhir: jangan membatalkan pesanan atau mengembalikan stok karena satu tagihan gagal atau kedaluwarsa. Batalkan hanya bila semua sesi pesanan sudah lewat `expires_at`-nya (cek dengan `retrieve()` bila perlu).
+- Bila Anda membuat sesi baru untuk pesanan yang sama (misalnya sesi lama tinggal sebentar), simpan id semua sesinya. Tagihan sesi lama tetap bisa dibayar sampai `expires_at` sesi itu, dan `PAID`-nya tetap harus diterapkan.
 - Setelah `payment.succeeded` untuk satu pesanan, abaikan `payment.failed` dan `payment.expired` yang datang kemudian: pembayaran terlambat tetap menang.
 - Satu sesi checkout bisa punya beberapa tagihan (pelanggan ganti metode), masing-masing dengan `reference` sendiri. `PAID` kedua untuk pesanan yang sudah lunas adalah pembayaran ganda: tandai untuk dikembalikan manual.
 - Cocokkan `amount` dengan total pesanan (bukan `total_paid`).
-- Jawab 2xx secepatnya. Callback satu akun dikirim berurutan, jadi endpoint yang gagal menahan callback lain sampai sekitar satu jam.
+- Jawab secepatnya, usahakan dalam 3 detik. CoolPay menunggu paling lama 10 detik; lewat dari itu pengiriman dianggap gagal, diulang, dan menahan callback lain di antrean akun Anda (callback satu akun dikirim berurutan, endpoint yang gagal menahan callback lain sampai sekitar satu jam). Jadi di dalam callback jangan memanggil API CoolPay (putuskan dari isi callback dan data yang sudah Anda simpan), tunggu kunci database paling lama sekitar 3 detik, dan pindahkan pekerjaan lambat seperti email ke antrean.
+- Jangan pernah mengabaikan callback karena `merchant_code`-nya berbeda dengan yang Anda simpan. Tanda tangan yang cocok sudah membuktikan callback itu untuk akun Anda; salah ketik di pengaturan tidak boleh membuat pembayaran hilang. Catat sebagai peringatan, lalu tetap proses.
 - Tidak ada callback secret yang cocok: jawab 401. Pasang callback secret kedua mode supaya callback sandbox tidak ditolak 401 saat toko berjalan live (dan sebaliknya).
-- Callback yang sah tetapi tidak bisa diterapkan (pesanan tidak dikenal, `merchant_code` lain, mode lain, pesanan tidak menunggu pembayaran): catat, lalu jawab 200. Jawab 5xx hanya untuk gangguan sementara di server Anda yang memang ingin diulang CoolPay.
+- Callback yang sah tetapi tidak bisa diterapkan (pesanan tidak dikenal atau sudah dihapus, mode lain, pesanan tidak menunggu pembayaran): catat, lalu jawab 200. Jawab 5xx hanya untuk gangguan sementara di server Anda yang memang ingin diulang CoolPay, misalnya kunci pesanan tidak didapat atau database tidak bisa dihubungi.
 
 `Webhook::constructEvent()` menerima satu secret (string) atau daftar secret. `Webhook::verify()` mengembalikan mode secret yang cocok, atau `null`; setiap secret harus diawali `cp_test_whsec_` atau `cp_live_whsec_`, selain itu `\InvalidArgumentException`. `Webhook::secretMode($secret)` dan `Webhook::eventMode($event)` memberi mode sebuah secret dan sebuah callback. Semua secret selalu diperiksa dengan perbandingan waktu konstan.
 
