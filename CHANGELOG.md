@@ -11,9 +11,17 @@ All notable changes to this project are documented in this file. The format foll
 - `CoolPay\Client` for the CoolPay Merchant API with the services `checkoutSessions` (create, retrieve),
   `transactions` (create, all, retrieve, close), `paymentLinks` (create, retrieve), and `paymentMethods`
   (all, fees), plus a low-level `request()`.
-- Secret key format check (`cp_test_sk_`, `cp_live_sk_`) and `mode()`; the key never appears in exception
-  messages, `var_dump()`, or `print_r()`, and a client cannot be serialized.
-- `Idempotency-Key` on every POST: the caller's key, or a random UUID v4.
+- Secret key format check (`cp_test_sk_`, `cp_live_sk_`) and `mode()`. The key and the `Authorization`
+  header are never object properties, so they appear neither in exception messages nor in `var_dump()`,
+  `print_r()`, `var_export()`, or Symfony VarDumper output (`dd()`, Telescope, Debugbar, Ray); a client
+  cannot be serialized or cloned.
+- `base_url` must be https; plain http is accepted only for `localhost`, `127.0.0.1`, and `::1`
+  (`Client::isLoopbackHost()`).
+- Path parameters that could change the route (empty, `.`, `..`, `/`, `\`, control characters, over 200
+  characters) are refused before sending.
+- `Idempotency-Key` on every POST: the caller's key, or a random UUID v4. The README documents the session
+  reuse pattern: CoolPay replays the answer of a key for 24 hours, so store the session, reuse it while at
+  least 20 minutes remain, and otherwise create a new one with `<prefix>-<order>-<amount>-<attempt>`.
 - Automatic retries (default 2) for network errors, HTTP 429, and HTTP 5xx on GET and idempotent POST,
   honouring `Retry-After` up to 10 seconds.
 - Exceptions per HTTP status (`AuthenticationException`, `PermissionException`, `NotFoundException`,
@@ -22,7 +30,11 @@ All notable changes to this project are documented in this file. The format foll
   `UnexpectedValueException`, and `SignatureVerificationException`.
 - HTTP transports on ext-curl and on PHP streams (no ext-curl needed), and `TransportInterface` for
   platform HTTP clients such as `wp_remote_request()`.
-- `CoolPay\Webhook` to verify `X-CoolPay-Signature` callbacks and decode them.
+- `CoolPay\Webhook` to verify `X-CoolPay-Signature` callbacks and decode them. `constructEvent()` takes one
+  callback secret or a list (sandbox and live share one callback URL and one ordered delivery queue, so a
+  callback of the other mode must not be refused); `verify()` returns the mode of the secret that signed the
+  body, `secretMode()` and `eventMode()` give the mode of a secret and of a decoded callback. Every secret is
+  checked in constant time. `verifySignature()` still checks one secret.
 - `CoolPay\Util\CheckoutItems`, `CoolPay\Util\Money`, and `CoolPay\Util\Phone` helpers.
   `Money::toRupiah()` refuses strings that look formatted (any comma, or dot thousand groups such as
   "15.000") instead of guessing, so an amount never changes quietly.

@@ -41,7 +41,7 @@ $coolpay = new \CoolPay\Client(getenv('COOLPAY_SECRET_KEY'));
 echo $coolpay->mode(); // "sandbox" untuk cp_test_sk_..., "live" untuk cp_live_sk_...
 ```
 
-Sandbox dan live memakai base URL yang sama (`https://api.coolpay.id`): kunci yang menentukan mode. Format kunci diperiksa saat `Client` dibuat; kunci yang salah format menghasilkan `\InvalidArgumentException` tanpa menampilkan isi kunci. Kunci juga tidak pernah muncul di pesan error, di `var_dump()`, maupun `print_r()`.
+Sandbox dan live memakai base URL yang sama (`https://api.coolpay.id`): kunci yang menentukan mode. Format kunci diperiksa saat `Client` dibuat; kunci yang salah format menghasilkan `\InvalidArgumentException` tanpa menampilkan isi kunci. Kunci juga tidak pernah muncul di pesan error, di `var_dump()`, `print_r()`, `var_export()`, maupun di `dd()`/`dump()` Symfony VarDumper (yang dipakai Laravel Telescope, Debugbar, dan Ray): kunci tidak disimpan sebagai properti objek.
 
 ## Checkout dengan popup
 
@@ -57,31 +57,55 @@ use CoolPay\Util\Phone;
 $amount = Money::toRupiah($order->total);          // 254500
 $shippingFee = Money::toRupiah($order->shipping);  // 4500
 
-$session = $coolpay->checkoutSessions->create([
-    'merchant_ref' => 'WC-' . $order->id,
-    'amount' => $amount,
-    'shipping_fee' => $shippingFee,
-    'items' => CheckoutItems::build(
-        [
-            ['name' => 'Kue lapis legit', 'qty' => 1, 'price' => 180000],
-            ['name' => 'Bolu pandan', 'qty' => 2, 'price' => 35000],
-        ],
-        $amount,
-        $shippingFee,
-        'Pesanan #' . $order->id
-    ),
-    'customer' => array_filter([
-        'name' => $order->customerName,
-        'email' => $order->customerEmail,
-        'phone' => Phone::normalize($order->customerPhone), // null jika bukan nomor HP Indonesia
-    ]),
-    'expires_in' => 3600,
-], [
-    'idempotency_key' => 'order-' . $order->id . '-' . $amount,
-]);
+// Pakai lagi sesi yang tersimpan di pesanan selama nominal dan mode sama dan sisa waktunya minimal
+// 20 menit (QRIS butuh 15 menit). Selain itu buat sesi baru dengan percobaan berikutnya.
+$stored = $order->coolpaySession; // array yang disimpan di bawah, atau null
+if (
+    $stored !== null
+    && $stored['amount'] === $amount
+    && $stored['mode'] === $coolpay->mode()
+    && strtotime($stored['expires_at']) - time() >= 1200
+) {
+    $token = $stored['token'];
+} else {
+    $attempt = ($stored['attempt'] ?? 0) + 1;
+    $session = $coolpay->checkoutSessions->create([
+        'merchant_ref' => 'WC-' . $order->id,
+        'amount' => $amount,
+        'shipping_fee' => $shippingFee,
+        'items' => CheckoutItems::build(
+            [
+                ['name' => 'Kue lapis legit', 'qty' => 1, 'price' => 180000],
+                ['name' => 'Bolu pandan', 'qty' => 2, 'price' => 35000],
+            ],
+            $amount,
+            $shippingFee,
+            'Pesanan #' . $order->id
+        ),
+        'customer' => array_filter([
+            'name' => $order->customerName,
+            'email' => $order->customerEmail,
+            'phone' => Phone::normalize($order->customerPhone), // null jika bukan nomor HP Indonesia
+        ]),
+        'expires_in' => 3600,
+    ], [
+        // Jangan hanya pesanan + nominal: kunci yang sama memutar ulang jawaban lama (sesi yang mungkin
+        // sudah kedaluwarsa) selama 24 jam.
+        'idempotency_key' => 'order-' . $order->id . '-' . $amount . '-' . $attempt,
+    ]);
+    $order->coolpaySession = [
+        'id' => $session['id'],          // untuk cek status nanti
+        'token' => $session['token'],
+        'amount' => $amount,
+        'mode' => $session['mode'],
+        'expires_at' => $session['expires_at'],
+        'attempt' => $attempt,
+    ];
+    $order->save();
+    $token = $session['token'];
+}
 
-// Simpan $session['id'] bersama pesanan untuk cek status nanti.
-// Kirim $session['token'] ke browser.
+// Kirim $token ke browser.
 ```
 
 `expires_in` minimal 600 detik, tetapi virtual account butuh sisa waktu sesi minimal 10 menit dan QRIS 15 menit saat pelanggan memilih metode. Pakai nilai yang longgar, misalnya 3600.
@@ -91,7 +115,7 @@ $session = $coolpay->checkoutSessions->create([
 ```html
 <script src="https://coolpay.id/v1/coolpay.js"></script>
 <script>
-  CoolPay.pay('<?= htmlspecialchars($session['token'], ENT_QUOTES) ?>', {
+  CoolPay.pay('<?= htmlspecialchars($token, ENT_QUOTES) ?>', {
     onSuccess: function (result) { window.location = '/pesanan/terima-kasih'; },
     onError: function (error) { console.log(error); },
     onClose: function () { /* pelanggan menutup popup */ }
@@ -104,7 +128,7 @@ $session = $coolpay->checkoutSessions->create([
 ### 3. Cek status (cadangan bila callback belum datang)
 
 ```php
-$status = $coolpay->checkoutSessions->retrieve($session['id']);
+$status = $coolpay->checkoutSessions->retrieve($order->coolpaySession['id']);
 
 if ($status['status'] === 'completed' && $status['payment']['status'] === 'PAID') {
     // lunas
@@ -119,6 +143,8 @@ CoolPay mengirim `POST` JSON ke URL callback akun Anda dengan header `X-CoolPay-
 
 Verifikasi body **mentah** persis seperti diterima. Jangan memverifikasi hasil `json_encode()` ulang, karena satu spasi saja mengubah tanda tangan.
 
+Sandbox dan live memakai **satu** URL callback dan **satu** antrean berurutan per merchant. Callback yang Anda tolak diulang sampai sekitar satu jam dan menahan semua callback sesudahnya, termasuk callback live. Karena itu periksa tanda tangan dengan callback secret kedua mode, lalu abaikan (jawab 200) callback dari mode yang tidak sedang Anda pakai.
+
 ```php
 use CoolPay\Exception\SignatureVerificationException;
 use CoolPay\Exception\UnexpectedValueException;
@@ -126,14 +152,25 @@ use CoolPay\Webhook;
 
 $rawBody = file_get_contents('php://input');
 $signature = $_SERVER['HTTP_X_COOLPAY_SIGNATURE'] ?? null;
+// Callback secret kedua mode. String kosong dilewati, jadi yang belum diisi boleh kosong.
+$secrets = [(string) getenv('COOLPAY_CALLBACK_SECRET_SANDBOX'), (string) getenv('COOLPAY_CALLBACK_SECRET_LIVE')];
 
 try {
-    $event = Webhook::constructEvent($rawBody, $signature, getenv('COOLPAY_CALLBACK_SECRET'));
+    $event = Webhook::constructEvent($rawBody, $signature, $secrets);
 } catch (SignatureVerificationException $e) {
-    http_response_code(401);
+    http_response_code(401); // tidak ada secret yang cocok
     exit;
 } catch (UnexpectedValueException $e) {
     http_response_code(400);
+    exit;
+}
+
+// Mode callback = mode secret yang cocok ("sandbox" atau "live"). Callback mode lain, atau yang field
+// sandbox-nya tidak sesuai dengan secret itu, dicatat lalu dijawab 200 tanpa menyentuh pesanan.
+$mode = Webhook::verify($rawBody, $signature, $secrets);
+if ($mode !== $coolpay->mode() || Webhook::eventMode($event) !== $mode) {
+    error_log('CoolPay: callback ' . $event['reference'] . ' dari mode lain diabaikan.');
+    http_response_code(200);
     exit;
 }
 
@@ -164,9 +201,12 @@ Aturan penting:
 - Satu sesi checkout bisa punya beberapa tagihan (pelanggan ganti metode), masing-masing dengan `reference` sendiri. `PAID` kedua untuk pesanan yang sudah lunas adalah pembayaran ganda: tandai untuk dikembalikan manual.
 - Cocokkan `amount` dengan total pesanan (bukan `total_paid`).
 - Jawab 2xx secepatnya. Callback satu akun dikirim berurutan, jadi endpoint yang gagal menahan callback lain sampai sekitar satu jam.
-- Tanda tangan salah: jawab 401.
+- Tidak ada callback secret yang cocok: jawab 401. Pasang callback secret kedua mode supaya callback sandbox tidak ditolak 401 saat toko berjalan live (dan sebaliknya).
+- Callback yang sah tetapi tidak bisa diterapkan (pesanan tidak dikenal, `merchant_code` lain, mode lain, pesanan tidak menunggu pembayaran): catat, lalu jawab 200. Jawab 5xx hanya untuk gangguan sementara di server Anda yang memang ingin diulang CoolPay.
 
-Untuk pengujian, `Webhook::computeSignature($body, $secret)` menghasilkan nilai header yang sama dengan yang dikirim CoolPay. `Webhook::verifySignature()` mengembalikan `true` atau `false` bila Anda tidak ingin memakai exception.
+`Webhook::constructEvent()` menerima satu secret (string) atau daftar secret. `Webhook::verify()` mengembalikan mode secret yang cocok, atau `null`; setiap secret harus diawali `cp_test_whsec_` atau `cp_live_whsec_`, selain itu `\InvalidArgumentException`. `Webhook::secretMode($secret)` dan `Webhook::eventMode($event)` memberi mode sebuah secret dan sebuah callback. Semua secret selalu diperiksa dengan perbandingan waktu konstan.
+
+Untuk pengujian, `Webhook::computeSignature($body, $secret)` menghasilkan nilai header yang sama dengan yang dikirim CoolPay. `Webhook::verifySignature($body, $header, $secret)` mengembalikan `true` atau `false` untuk satu secret bila Anda tidak ingin memakai exception.
 
 ## Penanganan error
 
@@ -210,18 +250,24 @@ try {
 }
 ```
 
+ID dan referensi yang kosong, berisi `/`, `\`, atau karakter kontrol, lebih dari 200 karakter, atau hanya `.` atau `..` ditolak dengan `\InvalidArgumentException` sebelum dikirim, supaya tidak memanggil rute lain.
+
 Gunakan `getErrorCode()` untuk logika, bukan teks pesan: pesan berbahasa Inggris untuk developer dan bisa berubah. Sertakan `getRequestId()` saat menghubungi dukungan CoolPay.
 
 ## Idempotency dan percobaan ulang
 
-Setiap `POST` membawa header `Idempotency-Key`. Kirim kunci yang stabil per pesanan dan nominal lewat `idempotency_key`, misalnya `order-123-254500`, supaya klik ganda atau percobaan ulang tidak membuat dua sesi:
+Setiap `POST` membawa header `Idempotency-Key`. CoolPay menyimpan jawaban untuk sebuah kunci selama **24 jam** dan memutarnya ulang untuk permintaan berikutnya dengan kunci yang sama. Karena itu:
+
+- Simpan `id`, `token`, `mode`, dan `expires_at` sesi di pesanan. Pakai lagi sesi itu selama nominal dan mode sama dan sisa waktunya minimal 20 menit (lihat contoh di [Checkout dengan popup](#1-server-buat-sesi-checkout)).
+- Bila tidak bisa dipakai lagi, buat sesi baru dengan kunci baru berisi nomor percobaan: `<awalan>-<ID pesanan>-<nominal>-<percobaan>`, misalnya `order-123-254500-2`, lalu simpan nomor percobaannya.
+- Jangan membentuk kunci hanya dari pesanan dan nominal (`order-123-254500`): setelah sesi pertama kedaluwarsa, kunci itu tetap mengembalikan sesi lama yang sudah kedaluwarsa sampai 24 jam.
 
 ```php
-$coolpay->checkoutSessions->create($params, ['idempotency_key' => 'order-123-254500']);
+$coolpay->checkoutSessions->create($params, ['idempotency_key' => 'order-123-254500-' . $attempt]);
 ```
 
 - Tanpa `idempotency_key`, library membuat UUID v4 acak untuk satu panggilan itu. Kunci ini hanya melindungi percobaan ulang otomatis di dalam panggilan yang sama, tidak melindungi klik ganda.
-- Kunci yang sama dengan body yang sama mengembalikan jawaban pertama (sesi yang sama, token yang sama) selama 24 jam.
+- Kunci yang sama dengan body yang sama mengembalikan jawaban pertama (sesi yang sama, token yang sama) selama 24 jam, walaupun sesi itu sudah kedaluwarsa.
 - Kunci yang sama dengan body berbeda ditolak 422 (`ValidationException`, kode `validation`). Bila nominal pesanan berubah, pakai kunci baru.
 - `ConflictException` (409) pada `POST` dengan pesan bahwa permintaan dengan kunci yang sama masih diproses berarti permintaan pertama belum selesai. Library tidak mengulangnya otomatis. Coba lagi beberapa detik kemudian dengan `idempotency_key` yang **sama**: Anda akan menerima hasil permintaan pertama, bukan sesi kedua.
 - Kunci: 1 sampai 255 karakter ASCII yang bisa dicetak.
@@ -253,7 +299,7 @@ $transaction = $coolpay->transactions->create([
     'method' => 'va_bca',
     'merchant_ref' => 'INV-0415',
     'amount' => 150000,
-], ['idempotency_key' => 'inv-0415-150000']);
+], ['idempotency_key' => 'inv-0415-150000-1']); // naikkan angka terakhir untuk tagihan baru
 echo $transaction['instructions']['pay_code'];
 
 $coolpay->transactions->retrieve('TEST-0042');
@@ -288,7 +334,7 @@ $coolpay = new \CoolPay\Client($secretKey, [
 ]);
 ```
 
-- `base_url`: ubah hanya bila CoolPay meminta Anda memakai alamat lain, misalnya lingkungan pengembangan.
+- `base_url`: ubah hanya bila CoolPay meminta Anda memakai alamat lain, misalnya lingkungan pengembangan. Wajib `https`, karena kunci rahasia ikut di setiap permintaan; `http` hanya diterima untuk `localhost`, `127.0.0.1`, dan `::1`.
 - `app_info` masuk ke header `User-Agent`, contoh: `CoolPay-WooCommerce/1.0.0 (WordPress 6.9; WooCommerce 10.3; PHP 8.3.32) coolpay-php/1.0.0`.
 - `transport`: secara bawaan library memakai `CurlTransport` bila `ext-curl` ada, selain itu `StreamTransport`. Anda bisa memasang transport sendiri, misalnya agar permintaan lewat `wp_remote_request()` di WordPress:
 
