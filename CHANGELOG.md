@@ -14,7 +14,9 @@ All notable changes to this project are documented in this file. The format foll
 - Secret key format check (`cp_test_sk_`, `cp_live_sk_`) and `mode()`. The key and the `Authorization`
   header are never object properties, so they appear neither in exception messages nor in `var_dump()`,
   `print_r()`, `var_export()`, or Symfony VarDumper output (`dd()`, Telescope, Debugbar, Ray); a client
-  cannot be serialized or cloned.
+  cannot be serialized or cloned, and a refused copy never takes the key from the original. A copied request
+  keeps its own `Authorization` value. Key and secret parameters carry `#[\SensitiveParameter]` (PHP 8.2+;
+  on older PHP keep `zend.exception_ignore_args=On`).
 - `base_url` must be https; plain http is accepted only for `localhost`, `127.0.0.1`, and `::1`
   (`Client::isLoopbackHost()`).
 - Path parameters that could change the route (empty, `.`, `..`, `/`, `\`, control characters, over 200
@@ -34,7 +36,9 @@ All notable changes to this project are documented in this file. The format foll
   callback secret or a list (sandbox and live share one callback URL and one ordered delivery queue, so a
   callback of the other mode must not be refused); `verify()` returns the mode of the secret that signed the
   body, `secretMode()` and `eventMode()` give the mode of a secret and of a decoded callback. Every secret is
-  checked in constant time. `verifySignature()` still checks one secret.
+  checked in constant time. `verifySignature()` still checks one secret. All of them, and
+  `computeSignature()`, ignore whitespace around a secret through `normalizeSecret()`; a secret with
+  whitespace inside throws `\InvalidArgumentException`.
 - `CoolPay\Util\CheckoutItems`, `CoolPay\Util\Money`, and `CoolPay\Util\Phone` helpers.
   `Money::toRupiah()` refuses strings that look formatted (any comma, or dot thousand groups such as
   "15.000") instead of guessing, so an amount never changes quietly.

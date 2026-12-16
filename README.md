@@ -43,6 +43,8 @@ echo $coolpay->mode(); // "sandbox" untuk cp_test_sk_..., "live" untuk cp_live_s
 
 Sandbox dan live memakai base URL yang sama (`https://api.coolpay.id`): kunci yang menentukan mode. Format kunci diperiksa saat `Client` dibuat; kunci yang salah format menghasilkan `\InvalidArgumentException` tanpa menampilkan isi kunci. Kunci juga tidak pernah muncul di pesan error, di `var_dump()`, `print_r()`, `var_export()`, maupun di `dd()`/`dump()` Symfony VarDumper (yang dipakai Laravel Telescope, Debugbar, dan Ray): kunci tidak disimpan sebagai properti objek.
 
+Parameter yang membawa kunci dan secret ditandai `#[\SensitiveParameter]`, sehingga nilainya disembunyikan dari argumen di stack trace exception. Atribut ini baru berlaku di PHP 8.2. Di PHP 7.4 sampai 8.1, biarkan `zend.exception_ignore_args=On` di server produksi (nilai bawaan `php.ini-production`) supaya argumen fungsi, termasuk kunci, tidak ikut tercatat di trace exception.
+
 ## Checkout dengan popup
 
 Alurnya: server Anda membuat sesi checkout, browser membuka popup dengan `token` sesi itu, lalu CoolPay mengirim callback ke server Anda setelah pelanggan membayar.
@@ -205,6 +207,8 @@ Aturan penting:
 - Callback yang sah tetapi tidak bisa diterapkan (pesanan tidak dikenal, `merchant_code` lain, mode lain, pesanan tidak menunggu pembayaran): catat, lalu jawab 200. Jawab 5xx hanya untuk gangguan sementara di server Anda yang memang ingin diulang CoolPay.
 
 `Webhook::constructEvent()` menerima satu secret (string) atau daftar secret. `Webhook::verify()` mengembalikan mode secret yang cocok, atau `null`; setiap secret harus diawali `cp_test_whsec_` atau `cp_live_whsec_`, selain itu `\InvalidArgumentException`. `Webhook::secretMode($secret)` dan `Webhook::eventMode($event)` memberi mode sebuah secret dan sebuah callback. Semua secret selalu diperiksa dengan perbandingan waktu konstan.
+
+Spasi dan baris baru di awal atau akhir secret (misalnya terbawa dari file `.env`) diabaikan oleh semua method `Webhook`, lewat `Webhook::normalizeSecret()`. Secret yang masih berisi spasi, tab, atau baris baru di tengahnya dianggap salah salin: `\InvalidArgumentException` (isi secret tidak ditampilkan). Itu kesalahan pengaturan, jadi jawab 500 supaya CoolPay mengirim ulang setelah diperbaiki.
 
 Untuk pengujian, `Webhook::computeSignature($body, $secret)` menghasilkan nilai header yang sama dengan yang dikirim CoolPay. `Webhook::verifySignature($body, $header, $secret)` mengembalikan `true` atau `false` untuk satu secret bila Anda tidak ingin memakai exception.
 
