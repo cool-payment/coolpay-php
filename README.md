@@ -145,6 +145,8 @@ CoolPay mengirim `POST` JSON ke URL callback akun Anda dengan header `X-CoolPay-
 
 Verifikasi body **mentah** persis seperti diterima. Jangan memverifikasi hasil `json_encode()` ulang, karena satu spasi saja mengubah tanda tangan.
 
+Satu URL callback menerima **semua** pembayaran akun Anda: pembayaran sesi checkout, pembayaran lewat link pembayaran (ada `payment_link_id` dan `payment_link_code`), pembayaran ke kode bayar terbuka (`payment_type` bernilai `open`, dengan `parent_reference`), dan transaksi langsung lewat API. Aplikasi yang hanya membuat sesi checkout harus mengabaikan dua jenis pertama (jawab 200) dan mencocokkan pembayaran dengan `merchant_ref`, `amount`, dan sesi yang Anda simpan untuk pesanan itu.
+
 Sandbox dan live memakai **satu** URL callback dan **satu** antrean berurutan per merchant. Callback yang Anda tolak diulang sampai sekitar satu jam dan menahan semua callback sesudahnya, termasuk callback live. Karena itu periksa tanda tangan dengan callback secret kedua mode, lalu abaikan (jawab 200) callback dari mode yang tidak sedang Anda pakai.
 
 ```php
@@ -172,6 +174,13 @@ try {
 $mode = Webhook::verify($rawBody, $signature, $secrets);
 if ($mode !== $coolpay->mode() || Webhook::eventMode($event) !== $mode) {
     error_log('CoolPay: callback ' . $event['reference'] . ' dari mode lain diabaikan.');
+    http_response_code(200);
+    exit;
+}
+
+// Link pembayaran dan kode bayar terbuka akun yang sama memakai URL callback ini juga.
+// Aplikasi yang hanya membuat sesi checkout mengabaikannya.
+if (isset($event['payment_link_id']) || ($event['payment_type'] ?? null) === 'open') {
     http_response_code(200);
     exit;
 }
