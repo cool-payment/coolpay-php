@@ -46,4 +46,4 @@ All notable changes to this project are documented in this file. The format foll
 - `init.php` to load the library without Composer.
 - PHP 7.4 to 8.4 support.
 
-[1.0.0]: https://github.com/CoolPayment/coolpay-php/releases/tag/v1.0.0
+[1.0.0]: https://github.com/cool-payment/coolpay-php/releases/tag/v1.0.0
