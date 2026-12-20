@@ -22,7 +22,7 @@ Plugin CoolPay untuk WooCommerce, WHMCS, PrestaShop, OpenCart, dan Laravel diban
 ### Dengan Composer
 
 ```bash
-composer require coolpay-id/coolpay-php
+composer require cool-payment/coolpay-php
 ```
 
 ```php

@@ -1,5 +1,5 @@
 {
-    "name": "coolpay-id/coolpay-php",
+    "name": "cool-payment/coolpay-php",
     "description": "Official PHP library for the CoolPay payment gateway: checkout sessions, transactions, payment links, payment methods, and callback verification.",
     "type": "library",
     "license": "MIT",

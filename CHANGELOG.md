@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-20
+
+### Changed
+
+- The Composer package is now `cool-payment/coolpay-php`, after the GitHub organization. The code is the same as
+  1.0.0; only the package name and the version in the `User-Agent` changed. The old name `coolpay-id/coolpay-php`
+  is withdrawn.
+
 ## [1.0.0] - 2026-12-19
 
 ### Added
@@ -46,4 +54,5 @@ All notable changes to this project are documented in this file. The format foll
 - `init.php` to load the library without Composer.
 - PHP 7.4 to 8.4 support.
 
+[1.0.1]: https://github.com/cool-payment/coolpay-php/releases/tag/v1.0.1
 [1.0.0]: https://github.com/cool-payment/coolpay-php/releases/tag/v1.0.0

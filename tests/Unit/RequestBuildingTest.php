@@ -42,7 +42,7 @@ final class RequestBuildingTest extends TestCase
         $this->transport->push(200, ['items' => []]);
         $client->paymentMethods->all();
 
-        $expected = 'CoolPay-WooCommerce/1.0.0 (WordPress 6.9; WooCommerce 10.3; PHP ' . PHP_VERSION . ') coolpay-php/1.0.0';
+        $expected = 'CoolPay-WooCommerce/1.0.0 (WordPress 6.9; WooCommerce 10.3; PHP ' . PHP_VERSION . ') coolpay-php/1.0.1';
         $this->assertSame($expected, $this->transport->lastRequest()->getHeader('User-Agent'));
         $this->assertSame($expected, $client->getUserAgent());
     }
@@ -51,7 +51,7 @@ final class RequestBuildingTest extends TestCase
     {
         $client = $this->client(['app_info' => ['name' => 'CoolPay-WHMCS']]);
 
-        $this->assertSame('CoolPay-WHMCS (PHP ' . PHP_VERSION . ') coolpay-php/1.0.0', $client->getUserAgent());
+        $this->assertSame('CoolPay-WHMCS (PHP ' . PHP_VERSION . ') coolpay-php/1.0.1', $client->getUserAgent());
     }
 
     public function testTimeoutOptionsReachTheTransport(): void

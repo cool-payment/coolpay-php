@@ -36,7 +36,7 @@ use CoolPay\Service\TransactionService;
 final class Client
 {
     /** Version of this library, sent in the User-Agent. */
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.0.1';
 
     /** Base URL of the CoolPay API; sandbox and live use the same URL, the key decides the mode. */
     public const DEFAULT_BASE_URL = 'https://api.coolpay.id';
