@@ -421,6 +421,16 @@ Transport buatan sendiri wajib:
 - Sandbox dibatasi 20 aksi per menit per usaha (membuat sesi, transaksi, dan link, memilih metode di popup, dan simulasi bayar).
 - Kunci live (`cp_live_sk_...`) saat ini ditolak dengan 403 `live_mode_unavailable`. Library sudah mendukung mode live, jadi nanti cukup ganti kuncinya saat mode live dibuka.
 
+## Pakai AI?
+
+Coding dengan asisten AI seperti Claude Code, Codex, Cursor, Gemini CLI, atau GitHub Copilot? Pasang skill CoolPay di folder proyek Anda. Skill ini menuntun AI memasang library ini dengan benar: API key tetap di server, callback diperiksa, dan hasilnya diuji di sandbox.
+
+```bash
+npx skills add cool-payment/skills
+```
+
+Panduan lengkap: [coolpay.id/docs/ai-coding](https://coolpay.id/docs/ai-coding).
+
 ## Pengembangan
 
 ```bash
